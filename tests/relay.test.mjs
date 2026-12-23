@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -10,6 +10,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { stage, system } from '../relay/files.mjs'
+import { pipeName, secureServer } from '../relay/ipc.mjs'
 
 const alias = 'orca-cs-1-2'
 const relay = fileURLToPath(new URL('../relay/cli.mjs', import.meta.url))
@@ -22,14 +23,14 @@ async function temporaryHome(t) {
 }
 
 for (const localEOF of [true, false]) {
-  test(localEOF ? 'proxy drains delayed output after stdin EOF' : 'proxy exits on remote EOF with stdin open', { skip: windows }, async t => {
+  test(localEOF ? 'proxy drains delayed output after stdin EOF' : 'proxy exits on remote EOF with stdin open', async t => {
     const home = await temporaryHome(t)
-    const directory = await mkdtemp(join(tmpdir(), 'orca-'))
-    t.after(() => rm(directory, { recursive: true, force: true }))
+    const address = windows ? randomBytes(32).toString('hex') : await mkdtemp(join(tmpdir(), 'orca-'))
+    if (!windows) t.after(() => rm(address, { recursive: true, force: true }))
     await mkdir(join(home, '.ssh'))
-    await writeFile(join(home, '.ssh', '.orca-relay-dir'), 'OrcaCodespaces-v1 ' + directory, { mode: 0o600 })
-    const name = createHash('sha256').update('-v2-' + alias).digest('hex').slice(0, 16).toUpperCase()
-    const server = createServer(socket => {
+    const version = windows ? 'v2' : 'v1'
+    await writeFile(join(home, '.ssh', '.orca-relay-dir'), 'OrcaCodespaces-' + version + ' ' + address, { mode: 0o600 })
+    function accept(socket) {
       socket.on('error', () => socket.destroy())
       socket.write('first')
       if (localEOF) {
@@ -40,9 +41,10 @@ for (const localEOF of [true, false]) {
           if (frames.equals(Buffer.from([0, 0]))) setTimeout(() => socket.end('last'), 600)
         })
       } else socket.end('last')
-    })
+    }
+    const server = windows ? secureServer(Buffer.from(address, 'hex'), accept) : createServer(accept)
     t.after(() => server.close())
-    server.listen(join(directory, name))
+    server.listen(pipeName(address, alias))
     await once(server, 'listening')
     const result = promisify(execFile)(process.execPath, [relay, 'proxy', alias], {
       env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 6000
@@ -127,20 +129,13 @@ test('only one concurrent replacement wins and the stale revision cannot overwri
   }
   const variants = ['one', 'two'].map(value => source.replace('original', value))
   const results = await Promise.allSettled(variants.map(edit))
-  if (results.every(r => r.status === 'rejected')) {
-    // Surface platform errors against this temporary fixture only.
-    await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
-      import {replace} from './relay/files.mjs'
-      process.exitCode = await replace('${alias}', '${revision}', '${Buffer.from(variants[0]).toString('base64')}')
-    `], {cwd: new URL('../', import.meta.url), env: { ...process.env, HOME: home, USERPROFILE: home }})
-  }
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
   const winner = variants[results.findIndex(r => r.status === 'fulfilled')]
   await assert.rejects(edit(source))
   assert.equal(await readFile(target, 'utf8'), winner)
 })
 
-test('symbolic links and multiple hard links cannot redirect a replacement', { skip: windows }, async t => {
+test('symbolic links and multiple hard links cannot redirect a replacement', async t => {
   const { link, symlink, unlink } = await import('node:fs/promises')
   const home = await temporaryHome(t)
   await mkdir(join(home, '.ssh'))
@@ -149,17 +144,22 @@ test('symbolic links and multiple hard links cannot redirect a replacement', { s
   const text = ['Host ' + alias, 'User dev', 'IdentityFile "/key"', 'IdentitiesOnly yes',
     'ProxyCommand x', 'StrictHostKeyChecking accept-new', 'UserKnownHostsFile ~/.ssh/' + alias + '.known_hosts'].join('\n')
   await writeFile(other, text)
-  for (const connect of [symlink, link]) {
-    await connect(other, file)
+  // A directory junction is an unprivileged Windows reparse point.
+  for (const indirect of [true, false]) {
+    if (indirect && windows) {
+      const directory = join(home, 'other-directory')
+      await mkdir(directory)
+      await symlink(directory, file, 'junction')
+    } else if (indirect) await symlink(other, file)
+    else await link(other, file)
     const digest = createHash('sha256').update(text).digest('hex')
-    const result = promisify(execFile)(process.execPath, [relay, 'replace', alias, digest], { env: { ...process.env, HOME: home } })
-    result.child.stdin.end(Buffer.from(text.replace('User dev','User other')).toString('base64') + '\n')
+    const result = promisify(execFile)(process.execPath, [relay, 'replace', alias, digest], { env: { ...process.env, HOME: home, USERPROFILE: home } })
+    result.child.stdin.end(Buffer.from(text.replace('User dev', 'User other')).toString('base64') + '\n')
     await assert.rejects(result)
     assert.equal(await readFile(other, 'utf8'), text)
     await unlink(file)
   }
 })
-
 
 test('the per-session secret is readable only by its owner', async t => {
   const home = await temporaryHome(t)
@@ -178,4 +178,27 @@ test('the per-session secret is readable only by its owner', async t => {
     const { stat } = await import('node:fs/promises')
     assert.equal((await stat(path)).mode & 0o777, 0o600)
   }
+})
+
+test('ssh -G rejection rolls the exact previous file back, including CRLF', async t => {
+  const home = await temporaryHome(t)
+  await mkdir(join(home, '.ssh'), { mode: 0o700 })
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict'
+    import { readFile, writeFile } from 'node:fs/promises'
+    import { route, switchRoute } from './src/tunnel.mjs'
+    import { localPaths } from './src/windows.mjs'
+    const alias = '${alias}'
+    const key = localPaths().key.split(String.fromCharCode(92)).join('/')
+    const paths = { key, gh: '/bin/gh', ssh: process.execPath }
+    const file = process.env.HOME + '/.ssh/' + alias + '.conf'
+    const normal = ['Host ' + alias, 'User dev', 'IdentityFile "' + key + '"', 'IdentitiesOnly yes',
+      'ProxyCommand "/bin/gh" cs ssh -c space --stdio -- -i "' + key + '"',
+      'ForwardAgent no', 'ForwardX11 no', 'StrictHostKeyChecking accept-new',
+      'UserKnownHostsFile ~/.ssh/' + alias + '.known_hosts', ''].join('\\r\\n')
+    await writeFile(file, normal, { mode: 0o600 })
+    const { revision } = route(normal, paths, alias, 'space', 'unused')
+    await assert.rejects(switchRoute(paths, alias, revision, true, new AbortController().signal), /include/)
+    assert.equal(await readFile(file,'utf8'), normal)
+  `], { cwd: new URL('../', import.meta.url), env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 15000 })
 })

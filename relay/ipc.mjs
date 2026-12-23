@@ -42,7 +42,7 @@ async function readAddress() {
   return address
 }
 
-function pipeName(address, alias) {
+export function pipeName(address, alias) {
   const kind = alias ? '-v2-' + alias : '-ctl'
   if (windows) return '\\\\.\\pipe\\orca-cs-' + digest(address + kind)
   return join(address, digest(kind).slice(0, 16).toUpperCase())
