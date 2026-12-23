@@ -1,0 +1,124 @@
+name: Verify and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Publish this manifest version from main (for example 1.0.0)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    name: Relay on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node --test tests/fast.test.mjs tests/launch.test.mjs tests/manager.test.mjs tests/relay.test.mjs
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Get Orca 1.4.320 test runtime
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: stablyai/orca
+          ref: c8fecc7869c364120d9b0c0b45bdf128e4a5a538
+          path: .orca/sdk
+          sparse-checkout: |
+            resources/plugins/declarative
+            resources/plugins/types
+          persist-credentials: false
+      - name: Verify Orca CLI and install type checker
+        run: |
+          cd .orca/sdk
+          curl --fail --location --silent --show-error --retry 3 -o server.tgz \
+            https://github.com/stablyai/orca/releases/download/v1.4.320/orca-server-linux-x64.tar.gz
+          echo 'a5978ee988f7ee8d1604d9f41aab8b773cfbff0ab03c5053dc051f76d3823213  server.tgz' | sha256sum --check -
+          mkdir -p orca/app/out/cli
+          tar -xOf server.tgz orca-server-1.4.320-linux-x64/orcad/out/cli/index.js > orca/app/out/cli/index.js
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/compiler" typescript@5.9.3
+          echo "$RUNNER_TEMP/compiler/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify plugin sources and extracted ZIP
+        id: build
+        run: |
+          cli="$PWD/.orca/sdk/orca/app/out/cli/index.js"
+          version=$(node -p "require('./orca-plugin.json').version")
+          python3 scripts/package.py
+          (cd dist && sha256sum -c SHA256SUMS)
+          unzip -q "dist/orca-codespaces-$version.zip" -d "$RUNNER_TEMP/plugin"
+          node "$cli" plugin release-entry . --json
+          for dir in "$PWD" "$RUNNER_TEMP/plugin"; do
+            cd "$dir"
+            node "$cli" plugin types .
+            tsc --noEmit
+            node "$cli" plugin validate .
+            node "$cli" plugin check . --json
+            node "$cli" plugin test . --json
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codespaces
+          path: |
+            dist/orca-codespaces-*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    needs: [relay, package]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: publish-codespaces
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: codespaces
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package.outputs.version }}
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          [[ "$REQUESTED" == "$VERSION" && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]
+          sha256sum -c SHA256SUMS
+          ref="tags/v$VERSION"
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/$ref" --jq ".[] | select(.ref == \"refs/$ref\") | .object.sha")
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/$ref" -f sha="$GITHUB_SHA"
+          else
+            [[ "$existing" == "$GITHUB_SHA" ]]
+          fi
+          gh release create "v$VERSION" --verify-tag --title "Codespaces for Orca v$VERSION" \
+            --generate-notes "orca-codespaces-$VERSION.zip" SHA256SUMS

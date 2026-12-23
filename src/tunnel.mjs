@@ -1,24 +1,28 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { ppid } from 'node:process'
+import { basename, dirname, join } from 'node:path'
+import { execPath, ppid, versions } from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { cliEnv, locate, runFile } from './windows.mjs'
 
-const dll = fileURLToPath(new URL('../relay/runtime/CodespacesRelay.dll', import.meta.url))
+const relay = fileURLToPath(new URL('../relay/cli.mjs', import.meta.url))
 const aliasPattern = /^orca-cs-[1-9]\d{0,15}-[1-9]\d{0,15}$/
 const generationPattern = /^[a-f0-9]{32}$/
-const options = {
-  shell: false, windowsHide: true,
-  env: { ...cliEnv(), DOTNET_NOLOGO: '1', DOTNET_CLI_TELEMETRY_OPTOUT: '1' }
-}
+const env = cliEnv()
+delete env.NODE_OPTIONS
+delete env.NODE_PATH
+delete env.ELECTRON_RUN_AS_NODE
+const options = { shell: false, windowsHide: true, env }
 
+// Orca workers may be hosted by Electron or an AOT executable. Only a
+// standalone Node executable can also serve as an OpenSSH ProxyCommand.
 function runtime() {
-  const dotnet = locate('dotnet.exe')
-  if (!dotnet) throw new Error('runtime')
-  return dotnet
+  if (/^node(?:\.exe)?$/i.test(basename(execPath)) && Number(versions.node.split('.')[0]) >= 24) return execPath
+  const node = locate('node.exe')
+  if (!node) throw new Error('runtime')
+  return node
 }
 
 function quoted(path) {
@@ -28,7 +32,7 @@ function quoted(path) {
 
 function command(alias) {
   if (!aliasPattern.test(alias)) throw new Error('alias')
-  return quoted(runtime()) + ' ' + quoted(dll) + ' proxy ' + alias
+  return quoted(runtime()) + ' ' + quoted(relay) + ' proxy ' + alias
 }
 
 export function readConfig(text, paths, alias, name) {
@@ -101,7 +105,7 @@ async function loadRoute(paths, alias, name) {
 
 export async function prepare(paths, alias, name) {
   const pins = join(dirname(paths.key), alias + '.known_hosts')
-  const files = await Promise.all([paths.key, paths.key + '.pub', pins, dll].map(path => lstat(path)))
+  const files = await Promise.all([paths.key, paths.key + '.pub', pins, relay].map(path => lstat(path)))
   if (files.some(file => !file.isFile() || !file.size || file.size > 1024 * 1024)) throw new Error('file')
   const { login, revision } = await loadRoute(paths, alias, name)
   return { login, revision }
@@ -144,7 +148,7 @@ export async function overview(paths, signal) {
 }
 
 function replace(alias, revision, content) {
-  return runFile(runtime(), [dll, 'replace', alias, revision], { ...options, timeout: 6000 },
+  return runFile(runtime(), [relay, 'replace', alias, revision], { ...options, timeout: 6000 },
     'conflict', Buffer.from(content).toString('base64') + '\n')
 }
 
@@ -177,7 +181,7 @@ export async function switchRoute(paths, alias, revision, enable, signal) {
 }
 
 async function control(args, signal) {
-  const output = await runFile(runtime(), [dll, ...args], { ...options, signal, timeout: 6000, maxBuffer: 4096 }, 'runtime')
+  const output = await runFile(runtime(), [relay, ...args], { ...options, signal, timeout: 6000, maxBuffer: 4096 }, 'runtime')
   return output.trim()
 }
 
@@ -203,7 +207,7 @@ export async function stop(generation, signal, onlyIdle = false) {
 // Detach only the confirmed session. Closing stdin before commit aborts the manager.
 export async function launch(paths, alias, name, login, signal) {
   signal.throwIfAborted()
-  const child = spawn(runtime(), [dll, 'serve', alias, name, login, paths.gh, paths.ssh, String(ppid)],
+  const child = spawn(runtime(), [relay, 'serve', alias, name, login, paths.gh, paths.ssh, String(ppid)],
     { ...options, detached: true, stdio: ['pipe', 'pipe', 'ignore'] })
   return confirmLaunch(child, alias, signal)
 }

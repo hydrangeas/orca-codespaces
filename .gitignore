@@ -35,3 +35,8 @@ dist/
 *.tmp
 __pycache__/
 *.py[cod]
+
+# Legacy build outputs in existing checkouts
+/plugin/relay/bin/
+/plugin/relay/obj/
+/plugin/relay/runtime/
