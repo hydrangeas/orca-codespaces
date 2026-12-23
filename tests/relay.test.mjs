@@ -2,20 +2,17 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { locate } from '../src/windows.mjs'
 
 const alias = 'orca-cs-1-2'
-const dll = fileURLToPath(new URL('../relay/runtime/CodespacesRelay.dll', import.meta.url))
-const dotnet = locate('dotnet.exe')
-const skip = process.platform !== 'linux' || !dotnet || !existsSync(dll)
+const relay = fileURLToPath(new URL('../relay/cli.mjs', import.meta.url))
+const windows = process.platform === 'win32'
 
 async function temporaryHome(t) {
   const home = await mkdtemp(join(tmpdir(), 'orca relay-'))
@@ -24,12 +21,12 @@ async function temporaryHome(t) {
 }
 
 for (const localEOF of [true, false]) {
-  test(localEOF ? 'proxy drains delayed output after stdin EOF' : 'proxy exits on remote EOF with stdin open', { skip }, async t => {
+  test(localEOF ? 'proxy drains delayed output after stdin EOF' : 'proxy exits on remote EOF with stdin open', { skip: windows }, async t => {
     const home = await temporaryHome(t)
     const directory = await mkdtemp(join(tmpdir(), 'orca-'))
     t.after(() => rm(directory, { recursive: true, force: true }))
     await mkdir(join(home, '.ssh'))
-    await writeFile(join(home, '.ssh', '.orca-relay-dir'), 'OrcaCodespaces-v1 ' + directory)
+    await writeFile(join(home, '.ssh', '.orca-relay-dir'), 'OrcaCodespaces-v1 ' + directory, { mode: 0o600 })
     const name = createHash('sha256').update('-v2-' + alias).digest('hex').slice(0, 16).toUpperCase()
     const server = createServer(socket => {
       socket.on('error', () => socket.destroy())
@@ -46,19 +43,18 @@ for (const localEOF of [true, false]) {
     t.after(() => server.close())
     server.listen(join(directory, name))
     await once(server, 'listening')
-    const result = promisify(execFile)(dotnet, [dll, 'proxy', alias], {
-      env: { ...process.env, HOME: home }, timeout: 6000
+    const result = promisify(execFile)(process.execPath, [relay, 'proxy', alias], {
+      env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 6000
     })
     if (localEOF) result.child.stdin.end()
     assert.equal((await result).stdout, 'firstlast')
   })
 }
 
-test('offline inventory and restore with only dotnet on PATH, no SSH keys or executables', { skip }, async t => {
+test('offline inventory and restore with an empty PATH, no SSH keys or executables', async t => {
   const home = await temporaryHome(t)
   const bin = join(home, 'bin')
   await mkdir(bin)
-  await symlink(dotnet, join(bin, 'dotnet'))
   await mkdir(join(home, '.ssh'))
   // Isolate HOME and PATH from the test runner and the user's SSH settings.
   await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
@@ -68,7 +64,7 @@ test('offline inventory and restore with only dotnet on PATH, no SSH keys or exe
     import { route } from './src/tunnel.mjs'
     import { localPaths } from './src/windows.mjs'
     const alias = '${alias}'
-    const { key } = localPaths()
+    const key = localPaths().key.split(String.fromCharCode(92)).join('/')
     const file = process.env.HOME + '/.ssh/' + alias + '.conf'
     const normal = ['Host ' + alias, 'User dev', 'IdentityFile "' + key + '"', 'IdentitiesOnly yes',
       'ProxyCommand "/gone/gh" cs ssh -c space --stdio -- -i "' + key + '"',
@@ -83,20 +79,20 @@ test('offline inventory and restore with only dotnet on PATH, no SSH keys or exe
     const result = await handle({ action: 'restore', route: routes[0] }, signal)
     assert.equal(result.restored, alias, result.message)
     assert.equal(await readFile(file, 'utf8'), normal)
-  `], { cwd: new URL('../', import.meta.url), env: { ...process.env, HOME: home, PATH: bin }, timeout: 15000 })
+  `], { cwd: new URL('../', import.meta.url), env: { ...process.env, HOME: home, USERPROFILE: home, PATH: bin }, timeout: 15000 })
 })
 
-test('relay refuses unsafe home paths before launching gh', { skip }, async t => {
+test('relay refuses unsafe home paths before launching gh', async t => {
   const base = await temporaryHome(t)
   for (const suffix of ['%h', 'quote"', 'line\nbreak']) {
     const home = join(base, suffix)
-    await mkdir(join(home, '.ssh'), { recursive: true })
-    await assert.rejects(promisify(execFile)(dotnet, [dll, 'serve', alias, 'test', 'dev',
-      '/missing/gh', '/missing/ssh', String(process.pid)], { env: { ...process.env, HOME: home } }), { code: 2 })
+    if (!windows) await mkdir(join(home, '.ssh'), { recursive: true })
+    await assert.rejects(promisify(execFile)(process.execPath, [relay, 'serve', alias, 'test', 'dev',
+      '/missing/gh', '/missing/ssh', String(process.pid)], { env: { ...process.env, HOME: home, USERPROFILE: home } }), { code: 2 })
   }
 })
 
-test('replace rejects extra SSH blocks and control characters without modifying the file', { skip }, async t => {
+test('replace rejects extra SSH blocks and control characters without modifying the file', async t => {
   const home = await temporaryHome(t)
   await mkdir(join(home, '.ssh'))
   const file = join(home, '.ssh', alias + '.conf')
@@ -106,9 +102,52 @@ test('replace rejects extra SSH blocks and control characters without modifying 
   const digest = createHash('sha256').update(original).digest('hex')
   await writeFile(file, original)
   for (const extra of ['Host *', 'User dev\0', 'User dev\nHost *', '\tmAtCh all', ' Include=other', '# x\rHost *', 'User bad\0']) {
-    const result = promisify(execFile)(dotnet, [dll, 'replace', alias, digest], { env: { ...process.env, HOME: home } })
+    const result = promisify(execFile)(process.execPath, [relay, 'replace', alias, digest], { env: { ...process.env, HOME: home, USERPROFILE: home } })
     result.child.stdin.end(Buffer.from(original.replace('User dev', extra)).toString('base64') + '\n')
     await assert.rejects(result, { code: 2 })
     assert.equal(await readFile(file, 'utf8'), original)
+  }
+})
+
+test('only one concurrent replacement wins and the stale revision cannot overwrite it', async t => {
+  const home = await temporaryHome(t)
+  await mkdir(join(home, '.ssh'), { mode: 0o700 })
+  const target = join(home, '.ssh', alias + '.conf')
+  const source = ['Host ' + alias, 'User dev', 'IdentityFile "/key"', 'IdentitiesOnly yes',
+    'ProxyCommand original', 'ForwardAgent no', 'ForwardX11 no', 'StrictHostKeyChecking accept-new',
+    'UserKnownHostsFile ~/.ssh/' + alias + '.known_hosts', ''].join('\n')
+  await writeFile(target, source, { mode: 0o600 })
+  const revision = createHash('sha256').update(source).digest('hex')
+  const edit = text => {
+    const result = promisify(execFile)(process.execPath, [relay, 'replace', alias, revision],
+      { env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 10000 })
+    result.child.stdin.end(Buffer.from(text).toString('base64') + '\n')
+    return result
+  }
+  const variants = ['one', 'two'].map(value => source.replace('original', value))
+  const results = await Promise.allSettled(variants.map(edit))
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+  const winner = variants[results.findIndex(r => r.status === 'fulfilled')]
+  await assert.rejects(edit(source))
+  assert.equal(await readFile(target, 'utf8'), winner)
+})
+
+test('symbolic links and multiple hard links cannot redirect a replacement', { skip: windows }, async t => {
+  const { link, symlink, unlink } = await import('node:fs/promises')
+  const home = await temporaryHome(t)
+  await mkdir(join(home, '.ssh'))
+  const file = join(home, '.ssh', alias + '.conf')
+  const other = join(home, 'other')
+  const text = ['Host ' + alias, 'User dev', 'IdentityFile "/key"', 'IdentitiesOnly yes',
+    'ProxyCommand x', 'StrictHostKeyChecking accept-new', 'UserKnownHostsFile ~/.ssh/' + alias + '.known_hosts'].join('\n')
+  await writeFile(other, text)
+  for (const connect of [symlink, link]) {
+    await connect(other, file)
+    const digest = createHash('sha256').update(text).digest('hex')
+    const result = promisify(execFile)(process.execPath, [relay, 'replace', alias, digest], { env: { ...process.env, HOME: home } })
+    result.child.stdin.end(Buffer.from(text.replace('User dev','User other')).toString('base64') + '\n')
+    await assert.rejects(result)
+    assert.equal(await readFile(other, 'utf8'), text)
+    await unlink(file)
   }
 })

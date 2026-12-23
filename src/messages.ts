@@ -147,8 +147,8 @@ export const msg = {
     'SSH verification through the relay failed. Check the standard SSH key and username.',
     '中継経由の SSH 確認に失敗しました。通常接続の鍵とユーザー名を確認してください。'),
   relayUnavailable: pair(
-    'Could not verify the relay. Check the .NET 10 or later runtime and the bundled DLL.',
-    '中継を確認できません。.NET 10 以降のランタイムと同梱 DLL を確認してください。'),
+    'Could not verify the relay. Check the Node.js runtime (24 or later).',
+    '中継を確認できません。Node.js 24 以降 を確認してください。'),
   relayStale: pair(
     'The target or configuration changed. Select Refresh to check the status.',
     '対象または設定が変更されました。「更新」を選んで状態を確認してください。'),
@@ -168,8 +168,8 @@ export const msg = {
     'Select a running Codespace.',
     '稼働中の環境を選択してください。'),
   firstConnectionRequired: pair(
-    'Complete a standard connection first. Check the dedicated .conf file, key, known_hosts, and relay DLL.',
-    '通常接続を先に完了し、専用の .conf、鍵、known_hosts、中継 DLL を確認してください。'),
+    'Complete a standard connection first. Check the dedicated .conf file, key, known_hosts, and Node.js installation.',
+    '通常接続を先に完了し、専用の .conf、鍵、known_hosts、Node.js を確認してください。'),
   relayVerify: pair(
     'Could not recheck the account, Codespace, and SSH configuration. Refresh the list.',
     'アカウント・環境・SSH 設定を再確認できません。一覧を更新してください。'),
