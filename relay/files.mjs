@@ -29,8 +29,9 @@ export function privateFile(stat) {
     (windows || (stat.uid === process.getuid() && !(stat.mode & 0o077)))
 }
 
-// An exclusive transaction is an OS file lock, released even on a crash. No
-// rows, PID files, time-based lock stealing or persistent credentials.
+// SQLite reserves a single writer across processes and releases it on crash.
+// BEGIN EXCLUSIVE also conflicts with the short read another opener needs,
+// so two contenders could both fail. We never write any rows or need a journal.
 export async function lock(name) {
   checkRoot()
   const file = join(root, '.orca-' + name + '.lock')
@@ -45,7 +46,7 @@ export async function lock(name) {
   if (!privateFile(stat) || stat.size !== 0) throw Error('lock')
   const db = new DatabaseSync(file, { allowExtension: false })
   try {
-    db.exec('BEGIN EXCLUSIVE')
+    db.exec('PRAGMA journal_mode=MEMORY; BEGIN IMMEDIATE')
     return () => db.close()
   } catch (error) {
     db.close()
