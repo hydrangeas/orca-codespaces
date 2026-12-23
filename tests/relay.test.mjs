@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { stage, system } from '../relay/files.mjs'
 
 const alias = 'orca-cs-1-2'
 const relay = fileURLToPath(new URL('../relay/cli.mjs', import.meta.url))
@@ -126,6 +127,13 @@ test('only one concurrent replacement wins and the stale revision cannot overwri
   }
   const variants = ['one', 'two'].map(value => source.replace('original', value))
   const results = await Promise.allSettled(variants.map(edit))
+  if (results.every(r => r.status === 'rejected')) {
+    // Surface platform errors against this temporary fixture only.
+    await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+      import {replace} from './relay/files.mjs'
+      process.exitCode = await replace('${alias}', '${revision}', '${Buffer.from(variants[0]).toString('base64')}')
+    `], {cwd: new URL('../', import.meta.url), env: { ...process.env, HOME: home, USERPROFILE: home }})
+  }
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
   const winner = variants[results.findIndex(r => r.status === 'fulfilled')]
   await assert.rejects(edit(source))
@@ -149,5 +157,25 @@ test('symbolic links and multiple hard links cannot redirect a replacement', { s
     await assert.rejects(result)
     assert.equal(await readFile(other, 'utf8'), text)
     await unlink(file)
+  }
+})
+
+
+test('the per-session secret is readable only by its owner', async t => {
+  const home = await temporaryHome(t)
+  const path = await stage(join(home, 'endpoint'), 'fixture', true)
+  assert.equal(await readFile(path, 'utf8'), 'fixture')
+  if (windows) {
+    const { stdout } = await promisify(execFile)(system('WindowsPowerShell/v1.0/powershell.exe'), [
+      '-NoProfile', '-NonInteractive', '-Command', `
+        $acl = [IO.File]::GetAccessControl($env:TEST_FILE)
+        $rules = $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+        $acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and
+          ($rules[0].IdentityReference -eq [Security.Principal.WindowsIdentity]::GetCurrent().User)`
+    ], { env: { ...process.env, TEST_FILE: path } })
+    assert.equal(stdout.trim(), 'True')
+  } else {
+    const { stat } = await import('node:fs/promises')
+    assert.equal((await stat(path)).mode & 0o777, 0o600)
   }
 })

@@ -58,11 +58,14 @@ export async function lock(name) {
 // Windows system shell only for OS operations unavailable through node:fs.
 // Paths are data in the environment, never interpolated into script text.
 async function fileOperation(command, file, target = '', revision = '') {
+  const env = { ...process.env, ORCA_STAGE: file, ORCA_TARGET: target, ORCA_REVISION: revision }
+  // Do not import a caller's PowerShell Core module paths into Windows PowerShell.
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PSMODULEPATH') delete env[key]
   await run(system('WindowsPowerShell/v1.0/powershell.exe'), [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop';" + command
   ], {
     shell: false, windowsHide: true, timeout: 4000, maxBuffer: 4096,
-    env: { ...process.env, ORCA_STAGE: file, ORCA_TARGET: target, ORCA_REVISION: revision }
+    env
   })
 }
 
@@ -73,11 +76,11 @@ export async function stage(file, bytes, secret = false) {
     if (windows && secret) {
       await fileOperation(`
         $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-        $acl = New-Object Security.AccessControl.FileSecurity
+        $acl = [Security.AccessControl.FileSecurity]::new()
         $acl.SetAccessRuleProtection($true,$false)
         $acl.SetOwner($sid)
-        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','Allow')))
-        Set-Acl -LiteralPath $env:ORCA_STAGE -AclObject $acl`, path)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
+        [IO.File]::SetAccessControl($env:ORCA_STAGE,$acl)`, path)
     }
     await out.writeFile(bytes)
     await out.sync()
@@ -123,10 +126,12 @@ export async function replace(alias, revision, encoded) {
       } finally { await handle.close() }
       if (windows) {
         await fileOperation(`
-          $file = Get-Item -Force -LiteralPath $env:ORCA_TARGET
-          if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-              (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $env:ORCA_REVISION) { throw 'changed' }
-          [IO.File]::Replace($env:ORCA_STAGE, $file.FullName, [NullString]::Value)`, temp, file, revision)
+          $file = $env:ORCA_TARGET
+          if ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+          $sha = [Security.Cryptography.SHA256]::Create()
+          $hash = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($file))).Replace('-','')
+          if ($hash -ne $env:ORCA_REVISION) { throw 'changed' }
+          [IO.File]::Replace($env:ORCA_STAGE, $file, [System.Management.Automation.Language.NullString]::Value)`, temp, file, revision)
       } else await rename(temp, file)
       return 0
     } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error }) }
