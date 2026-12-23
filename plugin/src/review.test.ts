@@ -22,7 +22,7 @@ for (const reuse of ['','Shutdown','Available']) test('PR single action, reuse='
   } })
   const view = await mount(panel, { host })
   try {
-    await view.press({ text: 'GitHub から読み込む' })
+    await view.press({ text: 'GitHub から取得' })
     await view.type({ label: 'PR URL' }, url)
     assert.equal(view.valueOf({label:'検索'}),'')
     assert.ok(view.find({label:'maple'}))
@@ -65,7 +65,7 @@ test('review inbox loads without provisioning and starts with one explicit press
   }})
   const view = await mount(panel,{host})
   try {
-    await view.press({text:'GitHub から読み込む'})
+    await view.press({text:'GitHub から取得'})
     await view.press({text:'自分へのレビュー依頼を取得'})
     await view.press({text:'team/web#2 · 作成して接続'})
     assert.ok(view.find({text:'team/web#2'}))
@@ -127,7 +127,7 @@ for(const state of ['Shutdown','Available'])test('dedicated PR row connects dire
   }})
   const view=await mount(panel,{host})
   try{
-    await view.press({text:'GitHub から読み込む'})
+    await view.press({text:'GitHub から取得'})
     assert.ok(view.find({text:'team/web#7'}))
     assert.equal(view.find({text:'初回接続を確認'}),null)
     await view.press({text:state==='Shutdown'?'再開して接続':'接続'})

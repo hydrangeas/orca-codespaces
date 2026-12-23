@@ -17,31 +17,31 @@ import {inspectPull} from './review.ts'
 
 export function remoteFailure(code){
   const errors={
-    in_use:'この環境は別の接続で使用中です。切断後に再接続してください。',
-    name_missing:'SSH とログインシェルの両方で CODESPACE_NAME を取得できません。',
-    name_mismatch:'接続先の Codespace 名が選択した環境と異なります。',
+    in_use:'この環境は別の接続で使用中です。切断してから再接続してください。',
+    name_missing:'SSH とログインシェルのどちらからも CODESPACE_NAME を取得できません。',
+    name_mismatch:'接続先の Codespace 名が、選択した環境と一致しません。',
     root_missing:'対象リポジトリのフォルダーが /workspaces にありません。',
     root_git:'Git で作業フォルダーを確認できません。所有者とアクセス権を確認してください。',
-    root_mismatch:'Git のルートが対象フォルダーと異なります。',
+    root_mismatch:'Git のルートが対象フォルダーと一致しません。',
     git_missing:'Codespace で Git が見つかりません。',
     git_timeout:'Codespace の Git が時間内に応答しませんでした。',
     head_git:'Codespace の HEAD を取得できません。',
-    head_mismatch:'Codespace の HEAD と PR の最新コミットが異なります。',
+    head_mismatch:'Codespace の HEAD が PR の最新コミットと一致しません。',
     origin_git:'origin の取得に失敗しました。',
-    origin_mismatch:'origin が対象リポジトリと異なるか、未対応の URL 形式です。',
-    status_git:'未コミットの変更を検査できません。',
+    origin_mismatch:'origin が対象リポジトリと異なるか、URL 形式がサポートされていません。',
+    status_git:'未コミットの変更を確認できません。',
     untracked:'未追跡ファイルがあります。自動削除は行いません。',
-    dirty:'追跡ファイル・ステージ・サブモジュールに変更があります。変更は保持します。',
+    dirty:'追跡対象ファイル、ステージ、またはサブモジュールに変更があります。変更は保持されます。',
     checkout:'作業フォルダーの確認中に予期しないエラーが発生しました。',
-    platform:'Linux x64 が必要です。',install:'Server の取得・検証に失敗しました。',serve:'Server の起動に失敗しました。'
+    platform:'Linux x64 が必要です。',install:'Server の取得または検証に失敗しました。',serve:'Server の起動に失敗しました。'
   }
   return typeof code==='string'&&Object.hasOwn(errors,code)?'['+code+'] '+errors[code]:'リモート環境の検査に失敗しました。'
 }
 
 export function agentStatus(agents){
   const labels=new Map(Object.entries({
-    existing:'導入済み',installed:'今回導入',storage:'空き容量・権限を確認',conflict:'既存の配置を確認',
-    download:'取得失敗',integrity:'ハッシュ不一致',extract:'展開失敗',verify:'起動確認失敗',publish:'配置失敗'
+    existing:'導入済み',installed:'今回導入',storage:'空き容量と権限を確認',conflict:'既存の配置を確認',
+    download:'取得に失敗',integrity:'ハッシュが一致しません',extract:'展開に失敗',verify:'起動確認に失敗',publish:'配置に失敗'
   }))
   const status=key=>labels.get(agents?.[key])??'未確認'
   return 'Codex '+status('codex')+' / Claude Code '+status('claude')
@@ -190,12 +190,12 @@ export async function register(call,code,label,root,check,remember,display=label
 }
 
 export async function selectDesktop(host,job,live,automatic){
-  if(job.focusing||job.checking)return '確認中です。少し待ってから再度お試しください。'
+  if(job.focusing||job.checking)return '確認中です。少し待ってから、もう一度お試しください。'
   job.focusing=true
   try{
     return await openWorkspace(host,job,live,automatic)
   }catch{
-    return '切り替えを確認できません。接続は維持しています。'
+    return '切り替えを確認できません。接続は維持されています。'
   }finally{job.focusing=false}
 }
 
@@ -215,7 +215,7 @@ export function sessions(review, deps={}){
     job.controller.abort()
     job.closing=(async()=>{
       let warning=''
-      if(job.id&&!job.keep)try{await job.call('environment','rm','--environment',job.id)}catch{warning='Orca の登録を確認してください。'}
+      if(job.id&&!job.keep)try{await job.call('environment','rm','--environment',job.id)}catch{warning='Orca への登録状態を確認してください。'}
       await job.link?.close().catch(()=>{})
       if(shutdown){
         try{
@@ -232,7 +232,7 @@ export function sessions(review, deps={}){
             if(!row||i===23)throw Error('timeout')
             await delay(5000)
           }
-        }catch{warning+='切断しました。停止を確認できません。GitHub で稼働状況を確認してください。'}
+        }catch{warning+='切断しましたが、停止を確認できません。GitHub で稼働状況を確認してください。'}
       }
       if(current===job)job.state={phase:message||warning?'error':'idle',text:message+warning}
     })()
@@ -248,13 +248,13 @@ export function sessions(review, deps={}){
       if(!client.paths)fail('OpenSSH を確認してください。')
       job.call=deps.call||cliCall()
       const catalog=await job.call('environment','list')
-      step('PR と既存環境を確認中')
+      step('PR と既存の環境を確認中')
       const preview=await review(gh,{account,url,mode:'preview'},signal)
       if(preview.status!=='preview')fail(preview.message)
       const {existing,sha,repoId,display}=preview.plan
       const pr=await inspectPull(gh,url)
       const same=p=>p.open&&p.sameRepo&&p.sha===sha&&p.repoId===repoId
-      if(!same(pr)||existing.length>1||(existing[0]?.id??null)!==spaceId)fail('PR または環境が変わりました。一覧を更新してください。')
+      if(!same(pr)||existing.length>1||(existing[0]?.id??null)!==spaceId)fail('PR または環境が変更されました。一覧を更新してください。')
       let name=existing[0]?.name
       if(!spaceId){
         step('専用環境を作成中')
@@ -262,7 +262,7 @@ export function sessions(review, deps={}){
         if(created.status!=='submitted')fail(created.message)
         name=created.name
       }else if(existing[0].state==='Shutdown'){
-        if(input.resume!==true)fail('環境が停止しました。再開を選んでください。')
+        if(input.resume!==true)fail('環境が停止しました。「再開」を選択してください。')
         step('専用環境を再開中')
         if(!/^[a-z0-9-]+$/i.test(name)||!await matches(gh,account))throw Error()
         signal.throwIfAborted()
@@ -280,7 +280,7 @@ export function sessions(review, deps={}){
         if(['Failed','Deleted','Unavailable'].includes(target?.state))throw Error()
         await delay(5000,null,{signal})
       }
-      if(target?.state!=='Available')fail('起動待ちが時間切れです。再作成せず一覧を更新してください。')
+      if(target?.state!=='Available')fail('起動待ちがタイムアウトしました。再作成せずに一覧を更新してください。')
       step('専用トンネルを準備中')
       const root='/workspaces/'+target.repo
       const full={...target,account}
@@ -290,19 +290,19 @@ export function sessions(review, deps={}){
       step('Orca の既存登録を確認中')
       let saved
       try{saved=savedRegistration(catalog.environments??[],label)}
-      catch{fail('Orca の登録先を照合できません。重複登録を避けるため接続を中止しました。')}
+      catch{fail('Orca の登録先を照合できません。重複登録を避けるため、接続を中止しました。')}
       job.keep=!!saved
       const config=sshConfig(full,await gh(['codespace','ssh','--config','-c',name]),client.paths)
       step('SSH ホスト鍵を照合中')
       try{await (deps.pin||pinHost)(gh,client.paths,full)}
-      catch{fail('SSH ホスト鍵を取得できないか、保存済みの鍵と異なります。接続を中止しました。')}
-      const port=await freePort(saved?.port).catch(()=>fail('専用ポートを使用中です。別の接続を終了してください。'))
+      catch{fail('SSH ホスト鍵を取得できないか、保存済みの鍵と一致しません。接続を中止しました。')}
+      const port=await freePort(saved?.port).catch(()=>fail('専用ポートが使用中です。別の接続を終了してください。'))
       if(!await matches(gh,account)||!same(await inspectPull(gh,url)))throw Error()
-      step('HEAD 照合・Orca Server の準備中')
+      step('HEAD を照合し、Orca Server を準備中')
       job.link=(deps.channel||channel)(client.paths.ssh,transportArgs(config,hostAlias(full),root,name,pr,port),()=>{
         if(job.state.phase==='ready'){
           job.lost=true
-          void close(job,'接続が切れました。GitHub の状態を確認してください。').then(()=>{
+          void close(job,'接続が切れました。GitHub で状態を確認してください。').then(()=>{
             if(current===job)deps.changed?.(job.sessionId)
           })
         }
@@ -311,7 +311,7 @@ export function sessions(review, deps={}){
       let data=await job.link.read()
       for(const tool of ['codex','claude']){
         if(data.progress!==tool)break
-        step((tool==='codex'?'Codex':'Claude Code')+' を確認・未導入時はインストール中')
+        step((tool==='codex'?'Codex':'Claude Code')+' を確認中（未導入の場合はインストール）')
         data=await job.link.read()
       }
       if(data.progress==='server'){
@@ -320,7 +320,7 @@ export function sessions(review, deps={}){
       }
       if(data.failed)fail(remoteFailure(data.failed))
       const code=validateOffer(data,port,root)
-      step('ペアリング・ワークスペース登録中')
+      step('ペアリングしてワークスペースを登録中')
 
       job.repoId=await register((...args)=>{
         signal.throwIfAborted()
@@ -329,7 +329,7 @@ export function sessions(review, deps={}){
         step('最終照合中')
         const latest=await listSpaces(gh,account)
         if(!latest.value?.spaces.some(s=>s.id===target.id&&s.name===name&&s.state==='Available'&&s.owner===target.owner&&s.repo===target.repo)
-        )fail('接続先の状態が変わりました。')
+        )fail('接続先の状態が変更されました。')
         const checked=await job.link.read(true)
         if(checked.failed)fail(remoteFailure(checked.failed))
         if(checked.verified!==sha||!same(await inspectPull(gh,url))||!await matches(gh,account))
@@ -352,7 +352,7 @@ export function sessions(review, deps={}){
       const preflight=job.state.text==='Orca CLI を確認中'
       const reason=e.userText||'処理に失敗しました。'
       await close(job,job.cancelled?'':preflight?reason+' Codespace の作成・再開は行っていません。':
-        job.state.text+' · '+reason+' GitHub で稼働状況を確認してください。')
+        job.state.text+' · '+reason.replace(/。$/, '')+'。GitHub で稼働状況を確認してください。')
     }
   }
   return {
@@ -360,7 +360,7 @@ export function sessions(review, deps={}){
     async desktop(input){
       const job=current
       const live=()=>job && job===current && job.state.phase==='ready' && job.sessionId===input.sessionId
-      const error='接続先または一覧が変わりました。再確認してください。'
+      const error='接続先または一覧が変更されました。再確認してください。'
       if(!live()||job.editing)return {message:error}
       job.editing=true
       try{
@@ -378,7 +378,7 @@ export function sessions(review, deps={}){
         if(input.action==='toggle')await changeVisibility(deps.host,job,input.item,live)
         const report=await inspectLegacy(deps.host,job)
         return live()?report:{message:error}
-      }catch{return {message:'操作結果を確認できません。権限と接続状態を確認し、一覧を再取得してください。'}}
+      }catch{return {message:'操作結果を確認できません。権限と接続状態を確認してから、一覧を再取得してください。'}}
       finally{job.editing=false}
     },
     async poll(){

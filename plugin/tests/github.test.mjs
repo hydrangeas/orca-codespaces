@@ -115,7 +115,7 @@ test('discovers github.com logins without accepting commands or exporting extra 
 
 test('discards discovery when active login changes during the check', async () => {
   const gh = fake(account, [{ login: 'second', active: true, state: 'success' }])
-  assert.match((await diagnose(gh.run, true, '1.10')).error, /認証先が変わりました/)
+  assert.match((await diagnose(gh.run, true, '1.10')).error, /認証先が変更されました/)
 })
 
 test('checks exact scope names independently and never returns the raw scopes', async () => {

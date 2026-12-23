@@ -13,7 +13,7 @@ const empty: Overview = { configured: [], trusted: [], routes: [], session: null
 const trusted = { ...empty, configured: [alias], trusted: [alias] }
 const ready = { ...trusted, session, routes: [route] }
 const requests = { 'github.check': checked, 'github.list': { value: sample() }, 'tunnel.overview': empty }
-const load = { text: 'GitHub から読み込む' }
+const load = { text: 'GitHub から取得' }
 const refresh = { label: '更新' }
 const maple = { label: 'maple' }
 const details = { text: '詳細' }
@@ -83,7 +83,7 @@ test('refresh preserves the selected row while waiting, on failure and after reo
     await view.press(refresh)
     assert.equal(view.find(details), null)
     await view.type({ label: '検索' }, 'not-found')
-    assert.ok(view.find({ text: '該当する環境はありません' }))
+    assert.ok(view.find({ text: '条件に一致する環境はありません。' }))
   } finally { await view.unmount() }
 })
 
@@ -123,7 +123,7 @@ test('missing permission blocks reads, unknown scope allows them, account switch
     assert.ok(view.find({ text: '認証コマンド' }))
     missing = false
     await view.press(refresh)
-    assert.ok(view.find({ text: '環境は未作成です' }))
+    assert.ok(view.find({ text: '環境はまだありません。' }))
     await view.press({ label: 'アカウント設定' })
     await view.select({ label: 'GitHub CLI のアカウント' }, 'other')
     assert.ok(view.find({ text: 'gh auth switch --hostname github.com --user other' }))
@@ -153,7 +153,7 @@ test('selection, cancel and filtering never start anything, setup and copy stay 
     assert.deepEqual(calls, [])
     await view.press({ text: 'SSH 設定を準備' })
     await view.press({ text: '設定を作成' })
-    await view.press({ label: '~/.ssh/config に追加する行をコピー' })
+    await view.press({ label: '~/.ssh/config に追加する設定をコピー' })
     assert.ok(view.find({ label: 'コピーしました' }))
     assert.ok(view.find({ text: alias }))
     assert.deepEqual(calls, ['prepare', 'include'])
@@ -284,7 +284,7 @@ test('slow or unavailable clipboard retains the current row, command and details
     await job
     assert.ok(during)
     assert.ok(field)
-    assert.equal(view.valueOf({ label: '手動コピー' }), alias)
+    assert.equal(view.valueOf({ label: '手動でコピー' }), alias)
     assert.ok(view.find({ text: 'SSH ホスト名（Orca の接続先）' }))
     assert.ok(view.find({ text: '中継を終了' }))
     assert.equal(loads, 1)
@@ -380,7 +380,7 @@ test('tab remount shows the previous row and details on the first frame, and for
       frames.push(JSON.stringify(tree))
       return tree
     } }, { host, persisted })
-    assert.ok(frames[0].includes('前回の表示'))
+    assert.ok(frames[0].includes('前回の一覧'))
     assert.ok(frames.every(frame => frame.includes('maple') && frame.includes('通常の SSH 設定')))
     assert.ok(frames.every(frame => !frame.includes('一覧を読み込み中')))
     assert.deepEqual(view.errors, [])
@@ -424,7 +424,7 @@ test('stopping is localized and only Shutdown allows resume', async () => {
     assert.ok(view.find({ type: 'Spinner' }))
     assert.ok(String(view.find({ label: 'cedar' })?.props.description).includes('停止処理中'))
     assert.equal(view.find({ text: '再開' }), null)
-    assert.ok(view.find({ text: /更新 \d\d:\d\d:\d\d/ }))
+    assert.ok(view.find({ text: /最終更新 \d\d:\d\d:\d\d/ }))
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })

@@ -3,7 +3,7 @@
   "id": "codespaces",
   "name": "Codespaces",
   "version": "0.1.21",
-  "description": "GitHub Codespaces 用の非公式プラグイン。環境の検索・作成・再開と、レビュー依頼や PR URL からの接続に対応します。PR 環境には Codex と Claude Code を自動で導入します。",
+  "description": "GitHub Codespaces 用の非公式プラグインです。環境の検索・作成・再開に加え、レビュー依頼や PR の URL からの接続にも対応しています。PR 用の環境には Codex と Claude Code を自動でインストールします。",
   "engines": { "orca": ">=1.4.314" },
   "execution": "trusted-worker",
   "pluginApi": 1,

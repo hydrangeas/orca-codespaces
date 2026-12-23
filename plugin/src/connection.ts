@@ -63,7 +63,7 @@ export function validTarget(target: Target) {
 }
 
 const mismatch: Outcome = {
-  status: 'error', reset: true, message: '認証先または環境が変わりました。アカウントと一覧を再確認してください。'
+  status: 'error', reset: true, message: '認証先または環境が変更されました。アカウントと一覧を再確認してください。'
 }
 
 export async function verifyTarget(run: Client['run'], target: Target, signal: AbortSignal) {
@@ -81,25 +81,25 @@ export async function perform(client: Client, request: Request, signal: AbortSig
   if ((!start && operation !== 'prepare') || !validTarget(target) ||
       target.state !== (start ? 'Shutdown' : 'Available')) return mismatch
   const { run, paths, save } = client
-  if (!start && (!paths || !save)) return { status: 'error', message: 'OpenSSHとホームフォルダーを確認してください。' }
+  if (!start && (!paths || !save)) return { status: 'error', message: 'OpenSSH とホームフォルダーを確認してください。' }
   const endpoint = '/user/codespaces/' + target.name
   let message = '対象を照合できません。一覧を更新してください。'
   try {
     if (!await verifyTarget(run, target, signal)) return mismatch
     if (start) {
-      message = '再開結果を確認できません。再送せず、一覧を更新して状態を確認してください。'
+      message = '再開結果を確認できません。再送せずに一覧を更新し、状態を確認してください。'
       const started = JSON.parse(await run(['api', '--hostname', 'github.com', '--method', 'POST',
         endpoint + '/start', '--jq', '{id, name}']))
       if (started.id !== target.id || started.name !== target.name) throw new Error('Unexpected response')
       return { status: 'submitted' }
     }
     if (!paths || !save) return mismatch
-    message = 'SSH設定を生成できません。gh と環境の SSH サーバーを確認してください。sshd がない場合は管理者に devcontainer.json への sshd Feature の追加と再ビルドを依頼してください。'
+    message = 'SSH 設定を生成できません。gh と環境の SSH サーバーを確認してください。sshd がない場合は、管理者に devcontainer.json への sshd Feature の追加と再ビルドを依頼してください。'
     const output = await run(['codespace', 'ssh', '--config', '-c', target.name])
-    message = 'SSH設定の対象、鍵、ProxyCommand を検証できません。保存を中止しました。'
+    message = 'SSH 設定の対象、鍵、ProxyCommand を検証できません。保存を中止しました。'
     const config = sshConfig(target, output, paths)
     if (!await matches(run, target.account) || signal.aborted) return mismatch
-    message = '専用ファイルの競合、書き込み権限、または ssh -G の検証エラーです。既存ファイルは上書きしません。'
+    message = '専用ファイルの競合、書き込み権限、または ssh -G による検証でエラーが発生しました。既存ファイルは上書きしません。'
     const existing = await save(hostAlias(target), config)
     return { status: 'prepared', existing }
   } catch {
@@ -113,7 +113,7 @@ export function operationGuard() {
   let busy = false
   return function guard<Args extends unknown[], Result>(run: (...args: Args) => Promise<Result>) {
     return async (...args: Args) => {
-      if (busy) return { status: 'error' as const, message: '別の操作を実行中です。完了までお待ちください。' }
+      if (busy) return { status: 'error' as const, message: '別の操作を実行中です。完了するまでお待ちください。' }
       busy = true
       try {
         return await run(...args)

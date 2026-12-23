@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto'
 import {createConnection} from 'node:net'
 
 const uuid=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
-const changed='登録内容または接続状態が変わりました。候補を再取得してください。'
+const changed='登録内容または接続状態が変更されました。候補を再取得してください。'
 const uncertain='登録解除の結果を確認できません。候補を再取得するか、設定の「リモート Orca サーバー」を確認してください。'
 
 // A legacy registration points to an ephemeral SSH forward. A timeout or an
@@ -78,7 +78,7 @@ export async function unregister(job,token,live,closed=tunnelClosed){
   if(!offer||!live()||Date.now()>=offer.expires)return {message:changed}
   const {candidate}=offer
   if(!await offer.stillOffline(candidate.id)||!live())return {message:changed}
-  if(!await closed(candidate.port))return {message:'旧ポートの未使用を確認できないため、登録を解除しませんでした。'}
+  if(!await closed(candidate.port))return {message:'旧ポートが未使用であることを確認できないため、登録を解除しませんでした。'}
   if(!live())return {message:changed}
   const {environments}=await job.call('environment','list')
   const entry=environments.find(e=>e.id===candidate.id)

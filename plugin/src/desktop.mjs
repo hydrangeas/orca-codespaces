@@ -3,7 +3,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 
 const runtime=id=>'runtime:'+encodeURIComponent(id)
 const sameBranch=(a,b)=>!!a && a===b && b!=='ブランチ未取得'
-const fallback='切り替えを確認できません。「ワークスペースを開く」で再試行できます。'
+const fallback='切り替えを確認できません。「ワークスペースを開く」から再試行できます。'
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 
 // workspace.list can omit the host stamp. Only infer it from a unique project.
@@ -51,7 +51,7 @@ export async function openWorkspace(host,job,live,automatic=true,pause=delay){
     const current=await selected(host)
     if(!live())return
     if(isTarget(job,row,current))return
-    if(automatic&&current&&current!==before)return '選択が変わったため自動切り替えを終了しました。'
+    if(automatic&&current&&current!==before)return '選択先が変更されたため、自動切り替えを終了しました。'
     if(row){
       try{await host.call('workspace.open',{workspaceId:row.id})}catch{}
       await pause(350)
@@ -167,11 +167,11 @@ function matchLegacy(job,environments,ws,ps){
   const offered=new Set(candidates.map(r=>r.name))
   const blocked=legacy.filter(e=>!offered.has(e.name)&&unavailable.has(runtime(e.id))).map(e=>e.name)
   const notes=[]
-  if(candidates.length)notes.push('登録解除の候補 '+candidates.length+' 件')
-  if(items.length)notes.push('表示変更の候補 '+items.length+' 件')
-  if(!notes.length)notes.push('整理できる旧接続先はありません')
-  if(blocked.length)notes.push('照合できない旧登録（操作不可） '+blocked.join('、'))
-  return {items,candidates,message:notes.join('。')}
+  if(candidates.length)notes.push('登録解除の候補: '+candidates.length+' 件')
+  if(items.length)notes.push('表示変更の候補: '+items.length+' 件')
+  const emptyMessage=notes.length?'':'整理できる旧接続先はありません。'
+  if(blocked.length)notes.push('照合できない旧登録（操作不可）: '+blocked.join('、'))
+  return {items,candidates,message:emptyMessage+notes.join('。')}
 }
 export async function oldProjects(host,job){
   return (await inspectLegacy(host,job)).items
