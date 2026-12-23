@@ -13,7 +13,7 @@ export type Space = {
 }
 
 export type Snapshot = { now: string, spaces: Space[] }
-export type Filter = '全件' | '稼働中' | '要確認'
+export type Filter = 'all' | 'running' | 'attention'
 
 export function sample(): Snapshot {
   const api = { owner: 'orchard', repo: 'api', branch: 'fix/session', pr: 24 }
@@ -32,7 +32,7 @@ export function sample(): Snapshot {
 function expiryReason(space: Space, timestamp: number) {
   if (space.state !== 'Shutdown' || !space.expiresAt) return
   const remaining = Date.parse(space.expiresAt) - timestamp
-  if (remaining <= 6 * 3600000) return remaining <= 0 ? '削除予定時刻を過ぎています' : '削除まで6時間以内'
+  if (remaining <= 6 * 3600000) return remaining <= 0 ? 'pastDue' : 'expiresSoon'
 }
 
 // Timestamps may change the warnings even when GitHub returns identical spaces.
@@ -60,11 +60,11 @@ export function rows({ now, spaces }: Snapshot) {
   const unique = new Map<number, Space>()
   for (const space of spaces) unique.set(space.id, space)
   return Array.from(unique.values(), space => {
-    const reasons: string[] = []
+    const reasons: ('pastDue' | 'expiresSoon' | 'unpushed' | 'uncommitted')[] = []
     const expiry = expiryReason(space, timestamp)
     if (expiry) reasons.push(expiry)
-    if (space.unpushed) reasons.push('未 push の変更があります')
-    if (space.uncommitted) reasons.push('未コミットの変更があります')
+    if (space.unpushed) reasons.push('unpushed')
+    if (space.uncommitted) reasons.push('uncommitted')
     return { ...space, reasons }
   })
 }
@@ -72,10 +72,10 @@ export function rows({ now, spaces }: Snapshot) {
 type Row = ReturnType<typeof rows>[number]
 
 export function counts(items: Row[]) {
-  const totals = { 全件: items.length, 稼働中: 0, 要確認: 0 }
+  const totals = { all: items.length, running: 0, attention: 0 }
   for (const item of items) {
-    if (item.state === 'Available') totals.稼働中++
-    if (item.reasons.length) totals.要確認++
+    if (item.state === 'Available') totals.running++
+    if (item.reasons.length) totals.attention++
   }
   return totals
 }
@@ -84,8 +84,8 @@ export function groups<T extends Row>(items: T[], query: string, filter: Filter)
   const result = new Map<string, T[]>()
   const term = query.trim().toLowerCase()
   for (const item of items) {
-    if (filter === '稼働中' && item.state !== 'Available') continue
-    if (filter === '要確認' && !item.reasons.length) continue
+    if (filter === 'running' && item.state !== 'Available') continue
+    if (filter === 'attention' && !item.reasons.length) continue
     if (term) {
       const fields = [item.owner + '/' + item.repo, item.branch, item.name, item.display ?? "", item.pr ? '#' + item.pr : '']
       if (!fields.some(field => field.toLowerCase().includes(term))) continue
@@ -97,23 +97,10 @@ export function groups<T extends Row>(items: T[], query: string, filter: Filter)
   return result
 }
 
-const states = new Map([
-  ['Available', '稼働中'], ['Shutdown', '停止中'], ['ShuttingDown', '停止処理中'],
-  ['Starting', '起動中'], ['Queued', '順番待ち'], ['Provisioning', '準備中'],
-  ['Created', '作成済み'], ['Awaiting', '待機中'], ['Unavailable', '利用不可'],
-  ['Deleted', '削除済み'], ['Moved', '移動済み'], ['Rebuilding', '再構築中'],
-  ['Updating', '更新中'], ['Exporting', 'エクスポート中'], ['Failed', '失敗'],
-  ['Unknown', '状態不明']
-])
-
-export function stateLabel(state: string) {
-  return states.get(state) ?? '状態不明'
-}
-
-export function localTime(value?: string, withDate = false) {
-  if (!value) return '未取得'
+export function localTime(value?: string, withDate = false, unavailable = '—') {
+  if (!value) return unavailable
   const date = new Date(value)
-  if (!Number.isFinite(date.getTime())) return '未取得'
+  if (!Number.isFinite(date.getTime())) return unavailable
   const two = (n: number) => String(n).padStart(2, '0')
   const clock = two(date.getHours()) + ':' + two(date.getMinutes())
   return withDate

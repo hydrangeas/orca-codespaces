@@ -13,17 +13,17 @@ for (const reuse of ['','Shutdown','Available']) test('PR single action, reuse='
     'github.list': { value:data },
     'tunnel.overview': { configured: [], trusted: [], routes: [], session: null, unavailable: false },
     'review.session': request => {
-      if(request.mode==='read')return {phase:'ready',text:'team-web-abc',pr:'team/web#2',alias:'orca-cs-17-30',sha:'01234567',agents:'Codex 今回導入 / Claude Code 導入済み'}
+      if(request.mode==='read')return {phase:'ready',text:'team-web-abc',pr:'team/web#2',alias:'orca-cs-17-30',sha:'01234567',agents:{codex:'installed',claude:'existing'}}
       calls.push(request.mode)
       if(request.mode==='stop')return {phase:'idle',text:''}
       assert.deepEqual(request,{mode:'start',account,url,spaceId:reuse?30:null,resume:reuse==='Shutdown',confirmed:true})
-      return {phase:'ready',text:'team-web-abc',pr:'team/web#2',alias:'orca-cs-17-30',sha:'01234567',agents:'Codex 今回導入 / Claude Code 導入済み'}
+      return {phase:'ready',text:'team-web-abc',pr:'team/web#2',alias:'orca-cs-17-30',sha:'01234567',agents:{codex:'installed',claude:'existing'}}
     }
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press({ text: 'GitHub から取得' })
-    await view.type({ label: 'PR URL' }, url)
+    await view.type({ label: 'PR の URL' }, url)
     assert.equal(view.valueOf({label:'検索'}),'')
     assert.ok(view.find({label:'maple'}))
     assert.ok(!JSON.stringify(view.persisted).includes(url))
@@ -34,16 +34,16 @@ for (const reuse of ['','Shutdown','Available']) test('PR single action, reuse='
     assert.ok(view.find({label:'maple'}))
     assert.ok(view.find({text:'接続中 · 01234567'}))
     assert.ok(view.find({text:'自分へのレビュー依頼を取得'}))
-    assert.equal(view.valueOf({label:'PR URL'}),'')
+    assert.equal(view.valueOf({label:'PR の URL'}),'')
     await view.type({label:'検索'},'maple')
     assert.ok(view.find({label:'maple'}))
     assert.equal(view.find({label:'cedar'}),null)
-    await view.select({type:'Tabs'},'要確認')
+    await view.select({type:'Tabs'},'attention')
     assert.ok(view.find({text:'切断'}))
     await view.press({text:'切断'})
     assert.equal(view.valueOf({label:'検索'}),'maple')
     assert.equal(view.find({text:'切断'}),null)
-    await view.select({type:'Tabs'},'全件')
+    await view.select({type:'Tabs'},'all')
     await view.type({label:'検索'},'',{replace:true})
     assert.ok(view.find({label:'cedar'}))
     if(reuse)assert.ok(view.find({text:'example'}))
@@ -63,7 +63,7 @@ test('review inbox loads without provisioning and starts with one explicit press
     'review.session':()=>({phase:'ready',text:'team-web-abc',pr:'team/web#2',alias:'orca-cs-17-30',sha:'01234567'}),
     'github.requests': {value:{urls:[url], total:1}}
   }})
-  const view = await mount(panel,{host})
+  const view = await mount(panel,{ locale: 'ja-JP', host})
   try {
     await view.press({text:'GitHub から取得'})
     await view.press({text:'自分へのレビュー依頼を取得'})
@@ -85,14 +85,14 @@ test('old PR search clears on startup, active row and agents restore by account 
     'tunnel.overview':{configured:[],trusted:[],routes:[],session:null,unavailable:false},
     'review.session':req=>{
       calls.push(req.mode)
-      return req.mode==='read'?{phase:'ready',alias:'orca-cs-17-2',pr:'orchard/api#24',text:'api-pr-24',agents:'Codex 導入済み / Claude Code 導入済み'}:{phase:'idle',text:''}
+      return req.mode==='read'?{phase:'ready',alias:'orca-cs-17-2',pr:'orchard/api#24',text:'api-pr-24',agents:{codex:'existing',claude:'existing'}}:{phase:'idle',text:''}
     }
   }})
-  const view=await mount(panel,{host,persisted:{plugin:{accountId:17,search:url}}})
+  const view=await mount(panel,{ locale: 'ja-JP', host,persisted:{plugin:{accountId:17,search:url}}})
   try{
     assert.deepEqual(calls,['read'])
     assert.equal(view.valueOf({label:'検索'}),'')
-    assert.equal(view.valueOf({label:'PR URL'}),'')
+    assert.equal(view.valueOf({label:'PR の URL'}),'')
     assert.ok(view.find({label:'cedar'}))
     assert.equal(view.find({label:'maple'}),null)
     assert.ok(view.find({text:'Codex 導入済み / Claude Code 導入済み'}))
@@ -115,17 +115,17 @@ for(const state of ['Shutdown','Available'])test('dedicated PR row connects dire
     'github.list':{value:data},
     'review.desktop':req=>{
       calls.push(req.action)
-      if(req.action==='open')return {message:'開きました'}
-      return {message:'',registrations:[{name:'web-pr-7-12345678',port:40200,token:'opaque'}],items:[{label:'web-pr-7-aabbccdd',hostId:'runtime:old',projectId:'old',branch:'feature',hidden:false}]}
+      if(req.action==='open')return {message:{en:'Opened',ja:'開きました'}}
+      return {message:{en:'',ja:''},registrations:[{name:'web-pr-7-12345678',port:40200,token:'opaque'}],items:[{label:'web-pr-7-aabbccdd',hostId:'runtime:old',projectId:'old',branch:'feature',hidden:false}]}
     },
     'tunnel.overview':{configured:['orca-cs-17-87'],trusted:[],routes:[],session:null,unavailable:false},
     'review.session':req=>{
       if(req.mode!=='read')calls.push(req)
       if(req.mode==='shutdown')return {phase:'idle',text:''}
-      return {phase:'ready',text:'review',pr:'team/web#7',alias:'orca-cs-17-87',sessionId:'first',auth:'Codex 認証済み / Claude Code 未認証'}
+      return {phase:'ready',text:'review',pr:'team/web#7',alias:'orca-cs-17-87',sessionId:'first',auth:{codex:'in',claude:'out'}}
     }
   }})
-  const view=await mount(panel,{host})
+  const view=await mount(panel,{ locale: 'ja-JP', host})
   try{
     await view.press({text:'GitHub から取得'})
     assert.ok(view.find({text:'team/web#7'}))
@@ -170,7 +170,7 @@ test('external stop event refreshes only the current session and shows resume wi
       return connected?{phase:'ready',text:'review',pr:'team/web#7',alias:'orca-cs-17-87',sessionId:'current'}:{phase:'idle',text:''}
     }
   }})
-  const view=await mount(panel,{host,persisted:{plugin:{accountId:17}}})
+  const view=await mount(panel,{ locale: 'ja-JP', host,persisted:{plugin:{accountId:17}}})
   try{
     assert.ok(view.find({text:'切断して停止'}))
     connected=false

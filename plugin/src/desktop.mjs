@@ -1,9 +1,10 @@
+import { msg, legacySummary } from './messages.ts'
 import {offerRemoval,removalCandidates} from './unregister.mjs'
 import {setTimeout as delay} from 'node:timers/promises'
 
 const runtime=id=>'runtime:'+encodeURIComponent(id)
-const sameBranch=(a,b)=>!!a && a===b && b!=='ブランチ未取得'
-const fallback='切り替えを確認できません。「ワークスペースを開く」から再試行できます。'
+const sameBranch=(a,b)=>!!a && a===b
+const fallback=msg.switchFailed
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 
 // workspace.list can omit the host stamp. Only infer it from a unique project.
@@ -22,7 +23,7 @@ async function targetRow(host,job){
       projects=ps.projects
   }
   const rows=workspaces.filter(w=>belongs(w,p,projects)&&w.kind==='worktree'&&w.path===job.root&&
-    (!w.branch||job.target.branch==='ブランチ未取得'||sameBranch(w.branch,job.target.branch)))
+    (!w.branch||!job.target.branch||sameBranch(w.branch,job.target.branch)))
   if(rows.length===1&&rows[0].id&&workspaces.filter(w=>w.id===rows[0].id).length===1)return rows[0]
 }
 function isTarget(job,row,id){
@@ -51,7 +52,7 @@ export async function openWorkspace(host,job,live,automatic=true,pause=delay){
     const current=await selected(host)
     if(!live())return
     if(isTarget(job,row,current))return
-    if(automatic&&current&&current!==before)return '選択先が変更されたため、自動切り替えを終了しました。'
+    if(automatic&&current&&current!==before)return msg.selectionChanged
     if(row){
       try{await host.call('workspace.open',{workspaceId:row.id})}catch{}
       await pause(350)
@@ -160,18 +161,13 @@ function matchLegacy(job,environments,ws,ps){
     const name=entry?.name
     if(w.name!==job.display&&(!name||w.name!==name))continue
     unavailable.delete(p.hostId)
-    items.push({position,label:name||'登録なし · '+p.hostId.slice(8),branch:w.branch})
+    items.push({position,label:name||'',branch:w.branch})
   }
   const offline=new Set([...unavailable].filter(id=>offlineHost(job,id,inventory)))
   const candidates=removalCandidates(job,environments,offline)
   const offered=new Set(candidates.map(r=>r.name))
   const blocked=legacy.filter(e=>!offered.has(e.name)&&unavailable.has(runtime(e.id))).map(e=>e.name)
-  const notes=[]
-  if(candidates.length)notes.push('登録解除の候補: '+candidates.length+' 件')
-  if(items.length)notes.push('表示変更の候補: '+items.length+' 件')
-  const emptyMessage=notes.length?'':'整理できる旧接続先はありません。'
-  if(blocked.length)notes.push('照合できない旧登録（操作不可）: '+blocked.join('、'))
-  return {items,candidates,message:emptyMessage+notes.join('。')}
+  return {items,candidates,message:legacySummary(candidates.length,items.length,blocked)}
 }
 export async function oldProjects(host,job){
   return (await inspectLegacy(host,job)).items

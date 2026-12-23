@@ -1,3 +1,4 @@
+import { msg } from './messages.ts'
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { link, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -60,9 +61,9 @@ export function runFile(file, args, options, failure, input) {
 
 /** @param {AbortSignal} signal */
 export function localClient(signal) {
-  if (!['win32', 'darwin', 'linux'].includes(platform)) return { error: 'この OS はサポートされていません。' }
+  if (!['win32', 'darwin', 'linux'].includes(platform)) return { error: msg.unsupportedOs }
   const gh = locate('gh.exe')
-  if (!gh) return { error: 'この端末に GitHub CLI をインストールし、PATH を確認してから Orca を再起動してください。' }
+  if (!gh) return { error: msg.installGh }
   const ssh = locate('ssh.exe')
   const local = localPaths()
   return {

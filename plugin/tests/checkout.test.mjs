@@ -41,6 +41,6 @@ test('checkout and origin checks on isolated Git, no server or network',{skip:pr
     assert.ok(cmd.length<8000)
     const result=execFileSync('/bin/sh',['-c',cmd],{env:{...env,CODESPACE_NAME:'other'},encoding:'utf8'})
     assert.equal(JSON.parse(result).failed,'name_mismatch')
-    assert.ok(!remoteFailure('secret').includes('secret'))
+    assert.ok(Object.values(remoteFailure('secret')).every(text => !text.includes('secret')))
   }finally{rmSync(root,{recursive:true,force:true})}
 })

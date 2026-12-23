@@ -50,8 +50,8 @@ print('ok')
   }finally{rmSync(home,{recursive:true,force:true})}
 })
 test('panel messages expose only recognized setup states',()=>{
-  assert.match(agentStatus({codex:'installed',claude:'download'}),/今回導入.*取得に失敗/)
-  assert.ok(!agentStatus({codex:'private detail'}).includes('private'))
+  assert.deepEqual(agentStatus({codex:'installed',claude:'download'}),{codex:'installed',claude:'download'})
+  assert.deepEqual(agentStatus({codex:'private detail'}),{codex:'unknown',claude:'unknown'})
 })
 
 test('cold restart retries exactly once and auth probes never return raw output',()=>{

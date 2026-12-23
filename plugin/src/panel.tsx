@@ -1,5 +1,5 @@
 import {
-  atom, derived, Badge, Box, Button, Callout, Collapsible, Heading, IconButton, Input,
+  atom, derived, env, Badge, Box, Button, Callout, Collapsible, Heading, IconButton, Input,
   List, ListItem, plugin, type PanelContext, read, Row, Select, Separator, set, Skeleton, Spinner,
   Stack, Tab, Tabs, Text, Toolbar
 } from 'orca'
@@ -7,7 +7,29 @@ import { commandText, type CopyRequest } from './commands'
 import { hostAlias, type Target, type Request } from './connection'
 import type { Diagnostic } from './github'
 import type { FastRequest, Overview } from './fast'
-import { counts, reviewKey, groups, hasRepository, repositoryKey, localTime, sameRows, sameSpace, rows, stateLabel, type Filter, type Snapshot } from './list'
+import { counts, reviewKey, groups, hasRepository, repositoryKey, localTime, sameRows, sameSpace, rows, type Filter, type Snapshot } from './list'
+import { en, ja, languageOf, type Language } from './ui'
+import type { SessionState, ToolStatus } from './protocol'
+
+let language: Language = 'en'
+let t = en
+
+function stateLabel(state: string) {
+  return Object.hasOwn(t.states, state) ? t.states[state as keyof typeof t.states] : t.states.Unknown
+}
+
+function branchLabel(branch: string) {
+  // Older snapshots stored the Japanese placeholder for a missing Git ref.
+  return !branch || branch === ja.noBranch ? t.noBranch : branch
+}
+
+function toolLabel(status: ToolStatus) {
+  return `Codex ${t.tools[status.codex]} / Claude Code ${t.tools[status.claude]}`
+}
+
+function sameTools(a?: ToolStatus, b?: ToolStatus) {
+  return a?.codex === b?.codex && a?.claude === b?.claude
+}
 
 // Never persist credentials, relay control IDs, consent or pending operations.
 const remember = { persist: 'plugin' } as const
@@ -15,7 +37,7 @@ const accountId = atom<number | null>('accountId', null, remember)
 const query = atom('search', '', remember)
 const reviewInput = atom('')
 const browseReviews = atom(false)
-const filter = atom<Filter>('filter', '全件', remember)
+const filter = atom<Filter>('filter', 'all', remember)
 const page = atom('page', 0, remember)
 const selected = atom<number | null>('selected', null, remember)
 const details = atom('details', false, remember)
@@ -95,7 +117,7 @@ function resetSelection() {
   set(query, '')
   set(reviewInput, '')
   set(browseReviews, false)
-  set(filter, '全件')
+  set(filter, 'all')
   set(page, 0)
   select(null)
 }
@@ -136,7 +158,7 @@ async function checkAccount(version: number, reuseUntil: number) {
   if (version !== generation) return
   if ('error' in checked) {
     clearList()
-    return failed(checked.error)
+    return failed(checked.error[language])
   }
   const info = checked.value
   const prior = read(accountId)
@@ -145,12 +167,12 @@ async function checkAccount(version: number, reuseUntil: number) {
   const requested = read(switching)
   set(diagnostic, info)
   if (requested && requested !== info.account.login) {
-    return failed('gh で @' + requested + ' に切り替えてから、一覧を更新してください。')
+    return failed(t.switchBack(requested))
   }
   set(switching, '')
   if (changed && !requested) {
     set(accountId, null)
-    set(failure, 'アカウントが変更されました。@' + info.account.login + ' で一覧を取得しますか？')
+    set(failure, t.newAccount(info.account.login))
     return
   }
   set(accountId, info.account.id)
@@ -169,14 +191,14 @@ async function updateList(version: number, reuseUntil: number, ctx?: PanelContex
   const [status, result] = await Promise.all([inventory(ctx?.signal), load().catch(() => null)])
   if (version !== generation || (ctx && !canCheck(ctx))) return
   set(local, status)
-  if (result === null) return failed(ctx ? '自動チェックに失敗しました。通信状況を確認してください。' : '一覧を取得できません。通信状況と gh の認証状態を確認してください。')
+  if (result === null) return failed(ctx ? t.autoFailed : t.listFailed)
   if (!result) {
     if (read(snapshot) && !read(stale)) rememberView(lastCheck)
     return
   }
   if ('error' in result) {
     if (result.retry !== 'list') clearList()
-    return failed(result.error)
+    return failed(result.error[language])
   }
   const info = read(diagnostic)
   if (info) {
@@ -249,7 +271,7 @@ function indexList(data: Snapshot, info: Diagnostic, now: number, prior?: Index 
   const previous = prior?.view
   const sameAccount = previous && previous.account.id === info.account.id &&
     previous.account.login === info.account.login
-  const updated = localTime(data.now)
+  const updated = localTime(data.now, false, t.notFetched)
   if (prior && sameAccount && sameRows(prior.source, data)) {
     return { source: data, updated, view: previous, recent: prior.recent }
   }
@@ -305,6 +327,13 @@ async function checkStatus(ctx: PanelContext) {
 }
 
 export function setup(ctx: PanelContext) {
+  language = languageOf(env.locale)
+  t = language === 'ja' ? ja : en
+  // Migrate the old tab names without invalidating the user's saved view.
+  const saved: string = read(filter)
+  if (saved === '全件') set(filter, 'all')
+  if (saved === '稼働中') set(filter, 'running')
+  if (saved === '要確認') set(filter, 'attention')
   // Versions through 0.1.12 saved the PR in the Codespace filter.
   if(reviewKey(read(query)))set(query,'')
   set(reviewInput,'')
@@ -338,17 +367,18 @@ async function copy(request: CopyRequest) {
   if (version === copyGeneration) set(copied, ok ? request.action : 'failed-' + request.action)
 }
 
-function command(request: CopyRequest, label: string) {
+function command(request: CopyRequest) {
+  const commandLabel = t.commands[request.action]
   const state = read(copied)
   const done = state === request.action
   return <Stack gap="none">
     <Row justify="between" align="center" gap="xs">
-      <Text size="xs" muted>{request.action === 'alias' ? 'SSH ホスト名（Orca の接続先）' : label}</Text>
-      <IconButton icon={done ? 'check' : 'copy'} label={done ? 'コピーしました' : label + 'をコピー'}
+      <Text size="xs" muted>{commandLabel.label}</Text>
+      <IconButton icon={done ? 'check' : 'copy'} label={done ? t.copied : commandLabel.copy}
         disabled={state.startsWith('pending-')} size="xs" onPress={() => copy(request)} />
     </Row>
     {state === 'failed-' + request.action
-      ? <Input label="手動でコピー" value={commandText(request)} />
+      ? <Input label={t.manualCopy} value={commandText(request)} />
       : <Text size="xs">{commandText(request)}</Text>}
   </Stack>
 }
@@ -359,7 +389,7 @@ async function action(alias: string, label: string, run: () => Promise<void>) {
   set(pending, { alias, label })
   set(notice, null)
   try { await run() }
-  catch { set(consent, null); set(notice, { alias, text: '結果を確認できません。一覧を更新して状態を確認してください。', error: true }) }
+  catch { set(consent, null); set(notice, { alias, text: t.actionUnknown, error: true }) }
   finally { set(pending, null) }
 }
 
@@ -374,7 +404,7 @@ function confirmation(alias: string) {
   return <Stack gap="sm">
     <Text size="xs">{choice.explanation}</Text>
     <Row wrap gap="xs">
-      <Button size="xs" variant="ghost" disabled={!!read(pending)} onPress={clearAction}>キャンセル</Button>
+      <Button size="xs" variant="ghost" disabled={!!read(pending)} onPress={clearAction}>{t.cancel}</Button>
       <Button size="xs" variant="solid" tone="accent" disabled={read(busy)}
         onPress={() => action(alias, choice.label, choice.run)}>{choice.label}</Button>
     </Row>
@@ -383,9 +413,9 @@ function confirmation(alias: string) {
 
 function normal(target: Target, resume: boolean) {
   const alias = hostAlias(target)
-  confirm(alias, resume ? '再開する' : '設定を作成',
-    resume ? '再開すると、利用料金が発生する場合があります。'
-      : 'gh で接続し、SSH 設定を追加します。既存の設定は保持されます。SSH 鍵の生成・移行や環境の起動により、料金が発生する場合があります。',
+  confirm(alias, resume ? t.confirmResume : t.configure,
+    resume ? t.resumeCost
+      : t.sshConsent,
     () => manage(alias, { target, operation: resume ? 'resume' : 'prepare' }))
 }
 
@@ -400,17 +430,17 @@ async function manage(alias: string, request: FastRequest | Request) {
   set(consent, null)
   if (result.status === 'error') {
     if ('reset' in result && result.reset) set(stale, true)
-    set(notice, { alias, text: result.message, error: true })
+    set(notice, { alias, text: result.message[language], error: true })
   } else if (result.status === 'submitted') {
     nextCheck = 0
     lastCheck = Date.now()
     set(submitted, { ...read(submitted), [alias]: lastCheck + transitionWindow })
   } else if (result.status === 'prepared') {
-    set(notice, { alias, text: '専用の設定を確認しました。' })
+    set(notice, { alias, text: t.configured })
   } else if (result.status === 'idle') {
-    set(notice, { alias, text: result.restored ? '通常の SSH 設定に戻しました。' : '中継を終了しました。高速設定は維持されています。' })
+    set(notice, { alias, text: result.restored ? t.restored : t.relayStopped })
   } else if (result.session.alias !== alias) {
-    set(notice, { alias, text: '先に別の環境の中継を終了してください。' })
+    set(notice, { alias, text: t.stopOther })
   }
 }
 
@@ -422,18 +452,17 @@ function relayControls(alias: string, expanded: boolean) {
     ? route && { action: 'restore' as const, route, ...(session && { generation: session.generation }) }
     : session && { action: 'stop' as const, generation: session.generation }
   if (!request) return null
-  const label = expanded ? '通常設定に戻す' : '終了する'
+  const label = expanded ? t.restore : t.stop
   const finish = () => {
     if (session?.active) {
-      confirm(alias, label, '作業を保存してください。' +
-        (expanded ? '中継の接続をすべて切断し、専用の SSH 設定を元に戻します。' : '中継の接続をすべて切断します。高速設定は維持されます。'), () => manage(alias, request))
+      confirm(alias, label, expanded ? t.restoreWarning : t.stopRelayWarning, () => manage(alias, request))
     } else {
-      return action(alias, expanded ? '復元中' : '中継を終了中', () =>
+      return action(alias, expanded ? t.restoring : t.stoppingRelay, () =>
         manage(alias, session ? { ...request, onlyIdle: true } : request))
     }
   }
   return <Button size="xs" variant="outline" disabled={read(busy)} onPress={finish}>
-    {expanded ? session ? '中継を終了して通常設定に戻す' : label : '中継を終了'}
+    {expanded ? session ? t.stopAndRestore : label : t.stopRelay}
   </Button>
 }
 
@@ -447,11 +476,11 @@ function feedback(alias: string) {
 
 function registration(alias: string) {
   return <Stack gap="sm">
-    <Text size="xs">1. 次の設定行がない場合は、~/.ssh/config の先頭に追加します。</Text>
-    {command({ action: 'include', alias }, '~/.ssh/config に追加する設定')}
-    <Text size="xs">2. リモートホストで SSH 設定を同期し、起動時の再接続を無効にします。</Text>
-    {command({ action: 'alias', alias }, 'ホスト名')}
-    <Text size="xs">3. ホスト鍵を確認して接続し、その後、一度切断してください。</Text>
+    <Text size="xs">{t.addInclude}</Text>
+    {command({ action: 'include', alias })}
+    <Text size="xs">{t.syncSsh}</Text>
+    {command({ action: 'alias', alias })}
+    <Text size="xs">{t.firstStep}</Text>
   </Stack>
 }
 
@@ -472,46 +501,45 @@ function actions(space: SpaceRow, info: Diagnostic) {
   const register = configured && !trusted && !fixed && !ready && state === 'Available'
   function next() {
     if (ready) return <Stack gap="xs">
-      <Text size="xs">リモートホストで {alias} に接続してください。</Text>
+      <Text size="xs">{t.connectHost(alias)}</Text>
       {relayControls(alias, false)}
     </Stack>
     if (read(submitted)[alias]) return read(interval) === '0' || read(stale)
-      ? <Text size="xs">再開を要求しました。一覧を更新してください。</Text>
-      : <Spinner label="起動を確認中…" />
+      ? <Text size="xs">{t.resumeSent}</Text>
+      : <Spinner label={t.checkingStart} />
     if (state === 'Shutdown') return <Button size="xs" variant="solid" tone="accent" disabled={blocked}
-      onPress={() => normal(target, true)}>再開</Button>
+      onPress={() => normal(target, true)}>{t.resume}</Button>
     if (['ShuttingDown', 'Starting', 'Provisioning', 'Rebuilding'].includes(state) && read(interval) !== '0' && !read(stale))
       return <Spinner label={stateLabel(state) + '…'} />
-    if (state !== 'Available') return <Text size="sm">{read(interval) === '0' ? '状態が変わったら、一覧を更新してください。' : '状態の変化を自動で確認しています。'}</Text>
-    if (!info.ssh) return <Text size="sm">この端末に OpenSSH が必要です。</Text>
+    if (state !== 'Available') return <Text size="sm">{read(interval) === '0' ? t.refreshLater : t.checkingChanges}</Text>
+    if (!info.ssh) return <Text size="sm">{t.openSshRequired}</Text>
     if (status === null) return null
-    if (!status) return <Skeleton lines={2} label="SSH 設定を確認中" />
+    if (!status) return <Skeleton lines={2} label={t.checkingSsh} />
     if (!configured) return <Button size="xs" variant="solid" tone="accent" disabled={blocked}
-      onPress={() => normal(target, false)}>SSH 設定を準備</Button>
+      onPress={() => normal(target, false)}>{t.prepareSsh}</Button>
     if (register) return <Stack gap="xs">
       {registration(alias)}
-      <Button size="sm" disabled={read(busy)} onPress={() => action(alias, '確認中', async () => {
+      <Button size="sm" disabled={read(busy)} onPress={() => action(alias, t.checking, async () => {
         await inspect(generation)
-        if (!read(local)?.trusted.includes(alias)) set(notice, { alias, text: '専用の known_hosts が見つかりません。初回接続を確認してください。', error: true })
-      })}>初回接続を確認</Button>
+        if (!read(local)?.trusted.includes(alias)) set(notice, { alias, text: t.missingKnownHosts, error: true })
+      })}>{t.firstConnect}</Button>
     </Stack>
     if (status.unavailable) {
-      const message = fixed ? '中継の状態を確認できません。' : 'Orca のリモートホストから通常接続できます。'
-      return <Text size="sm">{message + '高速接続に必要な .NET 10 以降と、同梱 DLL を確認してください。'}</Text>
+      return <Text size="sm">{fixed ? t.noRelay : t.standardAvailable}</Text>
     }
     if (status.session) {
       const other = read(snapshot)?.view.aliases.get(status.session.alias)
-      return <Text size="sm">{other?.name ?? status.session.alias} を中継中です。切り替えるには、先に中継を終了してください。</Text>
+      return <Text size="sm">{t.otherRelay(other?.name ?? status.session.alias)}</Text>
     }
     return <Stack gap="xs">
       <Button size="xs" tone="accent" variant="solid" disabled={blocked}
-        onPress={() => action(alias, '中継を準備中', () => manage(alias, { action: 'start', target }))}>高速接続を準備</Button>
-      <Text size="xs" muted>先に切断してください。SSH 設定を切り替えます。環境の起動や料金が発生する場合があります。</Text>
+        onPress={() => action(alias, t.startingRelay, () => manage(alias, { action: 'start', target }))}>{t.prepareRelay}</Button>
+      <Text size="xs" muted>{t.relayCost}</Text>
     </Stack>
   }
   const expanded = read(details)
   const toggle = <Button size="xs" variant="ghost" icon={expanded ? 'collapse' : 'expand'}
-    tooltip={expanded ? '詳細を閉じる' : '詳細を表示'} onPress={() => set(details, !expanded)}>詳細</Button>
+    tooltip={expanded ? t.collapse : t.expand} onPress={() => set(details, !expanded)}>{t.details}</Button>
   const primary = confirmation(alias) ?? next()
   const compact = !ready && !read(submitted)[alias] && !read(consent) &&
     (state === 'Shutdown' || (state === 'Available' && status && info.ssh && !configured))
@@ -524,25 +552,25 @@ function actions(space: SpaceRow, info: Diagnostic) {
     {!compact && toggle}
     {expanded && <Stack gap="sm">
       <Separator />
-      {space.state === 'Shutdown' && <Text size="xs" muted>削除予定: {localTime(space.expiresAt, true)}</Text>}
-      {space.unpushed === undefined && <Text size="xs" muted>未 push の状態は未取得です</Text>}
-      <Text size="xs">{fixed ? '高速設定 · 中継終了後も設定は維持されます' : configured ? '通常の SSH 設定' : 'SSH 未設定'}</Text>
-      {configured && !register && command({ action: 'alias', alias }, 'ホスト名')}
-      {configured && !register && !fixed && command({ action: 'include', alias }, '~/.ssh/config に追加する設定')}
-      {configured && command({ action: 'inspect', alias }, 'SSH 設定の確認コマンド')}
-      {configured && state === 'Available' && <Text size="xs" muted>標準タスクでは、接続先に Git フォルダーを登録し、このホストを選択します。PR ごとにワークツリーを作成してください。</Text>}
+      {space.state === 'Shutdown' && <Text size="xs" muted>{t.deletion(localTime(space.expiresAt, true, t.notFetched))}</Text>}
+      {space.unpushed === undefined && <Text size="xs" muted>{t.pushUnknown}</Text>}
+      <Text size="xs">{fixed ? t.fastSsh : configured ? t.normalSsh : t.noSsh}</Text>
+      {configured && !register && command({ action: 'alias', alias })}
+      {configured && !register && !fixed && command({ action: 'include', alias })}
+      {configured && command({ action: 'inspect', alias })}
+      {configured && state === 'Available' && <Text size="xs" muted>{t.standardTask}</Text>}
       {!read(consent) && relayControls(alias, true)}
     </Stack>}
   </Box>
 }
 
 function warnings(space: SpaceRow) {
-  return space.reasons.length > 0 && <Text tone="warning" size="xs">{space.reasons.join(' · ')}</Text>
+  return space.reasons.length > 0 && <Text tone="warning" size="xs">{space.reasons.map(reason => t[reason]).join(' · ')}</Text>
 }
 
 function spaceRow(space: SpaceRow, open?: Diagnostic, active = false, waiting = false, disabled = false) {
-  const state = waiting ? '再開を要求済み' : stateLabel(space.state)
-  const description = [active && '中継中', state, !open && space.repo, space.pr && '#' + space.pr, !open && space.branch]
+  const state = waiting ? t.resumeRequested : stateLabel(space.state)
+  const description = [active && t.relaying, state, !open && space.repo, space.pr && '#' + space.pr, !open && branchLabel(space.branch)]
     .filter(Boolean).join(' · ')
   return <Stack key={space.id} gap="none">
     <Collapsible title={space.display || space.name} description={description}
@@ -613,14 +641,14 @@ function groupRows(items: Item[], reviews: Reviews, totals: ReturnType<typeof co
   }
   const pager = pages > 1 && <Row gap="xs" justify="between">
     <Button size="xs" variant="ghost" disabled={disabled || !index}
-      onPress={() => { clearAction(); set(page, index - 1) }}>前へ</Button>
+      onPress={() => { clearAction(); set(page, index - 1) }}>{t.previous}</Button>
     <Text size="xs" muted>{start + 1}–{start + positions.size} / {count}</Text>
     <Button size="xs" variant="ghost" disabled={disabled || index + 1 === pages}
-      onPress={() => { clearAction(); set(page, index + 1) }}>次へ</Button>
+      onPress={() => { clearAction(); set(page, index + 1) }}>{t.next}</Button>
   </Row>
-  const tabs = <Tabs label="状態" value={mode} onChange={v => { clearAction(); set(page, 0); set(filter, v as Filter) }}>
+  const tabs = <Tabs label={t.state} value={mode} onChange={v => { clearAction(); set(page, 0); set(filter, v as Filter) }}>
     {(Object.keys(totals) as Filter[]).map(key =>
-      <Tab key={key} label={key === '全件' ? 'すべて' : key} value={key} disabled={disabled} />)}
+      <Tab key={key} label={t[key]} value={key} disabled={disabled} />)}
   </Tabs>
   // Only the idle list can be reused in full. Keep session controls live.
   type Content = ReturnType<typeof reviewInbox>
@@ -629,8 +657,8 @@ function groupRows(items: Item[], reviews: Reviews, totals: ReturnType<typeof co
 
 // A ListItem gives the whole row one hit target. Long unbroken GitHub names
 // need Text's word wrapping even in the 220 px sidebar.
-function actionLabel(name: string, joiner: string, label: string) {
-  if (name.length <= 12) return name + joiner + label
+function actionLabel(name: string, label: string, short = name + ' · ' + label) {
+  if (name.length <= 12) return short
   return [<Text key="name" weight="medium">{name}</Text>, <Text key="action" size="xs" muted>{label}</Text>]
 }
 
@@ -643,10 +671,10 @@ function prepareRepository(items: Item[], info: Diagnostic, term: string) {
   const key = info.account.id + '/' + repository
   const waiting = !existing && read(createUntil)[key] > Date.now()
   const progress = feedback(creation)
-  if (waiting) return progress ?? <Text size="xs">作成結果を確認中です。再送せずに一覧を更新してください。</Text>
+  if (waiting) return progress ?? <Text size="xs">{t.creating}</Text>
   const ask = () => {
-    confirm(creation, '新規作成する',
-      '@' + info.account.login + ' で、' + repository + ' の既定ブランチと既定の構成を使って環境を作成します。コードが実行され、料金が発生する場合があります。信頼できるリポジトリでのみ続行してください。',
+    confirm(creation, t.confirmCreate,
+      t.createWarning(info.account.login, repository),
       async () => {
         set(consent, null)
         const now = Date.now()
@@ -657,24 +685,24 @@ function prepareRepository(items: Item[], info: Diagnostic, term: string) {
           .catch(() => ({ status: 'unknown' as const }))
         if (result.status === 'error') {
           set(createUntil, previous)
-          set(notice, { alias: creation, text: result.message, error: true })
+          set(notice, { alias: creation, text: result.message[language], error: true })
           return
         }
-        set(filter, '全件')
+        set(filter, 'all')
         set(page, 0)
         const unknown = result.status === 'unknown'
         set(notice, { alias: creation, error: unknown, text: unknown
-          ? '作成結果を確認できません。再送せずに GitHub の Codespaces 一覧を確認してください。'
-          : '作成を要求しました。表示されない場合は、再送せずに一覧を更新してください。' })
+          ? t.createUnknown
+          : t.createRequested })
         await updateList(generation, 0)
       })
   }
   return <Stack gap="xs">
-    {existing ? read(filter) !== '全件' &&
-      <Button size="xs" disabled={read(busy)} onPress={() => { clearAction(); set(page, 0); set(filter, '全件') }}>既存の環境をすべて表示</Button>
-      : confirmation(creation) ?? <List label="新規作成">
+    {existing ? read(filter) !== 'all' &&
+      <Button size="xs" disabled={read(busy)} onPress={() => { clearAction(); set(page, 0); set(filter, 'all') }}>{t.showExisting}</Button>
+      : confirmation(creation) ?? <List label={t.create}>
         <ListItem icon="add" disabled={read(busy) || read(stale) || !!read(switching) || !!read(consent)} onPress={ask}>
-          {actionLabel(repository, ' の', '環境を準備')}
+          {actionLabel(repository, t.prepare, t.prepareRepo(repository))}
         </ListItem>
       </List>}
     {progress}
@@ -682,12 +710,11 @@ function prepareRepository(items: Item[], info: Diagnostic, term: string) {
 }
 
 const inbox = atom<{owner:number, urls:string[], total:number}|null>(null)
-const reviewRisk = '信頼できる PR にのみ接続してください。コードが実行され、料金が発生する場合があります。'
 
 function reviewNotice(create: boolean) {
   return <Text size="xs" muted>
-    {reviewRisk + '未導入の Codex と Claude Code を追加します。'}
-    {create && '新規作成時は、アイドル状態になると30分後に停止するよう要求します。'}
+    {t.risk + t.installTools}
+    {create && t.idleTimeout}
   </Text>
 }
 
@@ -713,38 +740,38 @@ function reviewInbox(info: Diagnostic, reviews: Reviews, disabled: boolean) {
   const pr = url ? reviewKey(url) : null
   const results = !url && data?.owner === account.id ? data : null
   const searching = read(pending)?.alias === 'inbox'
-  const load = () => action('inbox', 'レビュー依頼を検索中', async () => {
+  const load = () => action('inbox', t.searchingRequests, async () => {
     set(inbox, null)
     const result = await plugin.request('github.requests', account, { timeoutMs: 50000 })
-    if ('error' in result) set(notice, { alias: 'inbox', text: result.error, error: true })
+    if ('error' in result) set(notice, { alias: 'inbox', text: result.error[language], error: true })
     else set(inbox, { owner: account.id, ...result.value })
   })
   return <Stack gap="sm">
     <Box direction="row" gap="xs" wrap align="center">
       <Box grow width={104}>
-        <Input label="PR URL" labelHidden placeholder="PR の URL"
+        <Input label={t.prUrl} labelHidden placeholder={t.prUrl}
           value={url} disabled={!!read(pending)} onChange={v => { clearAction(); set(reviewInput, v) }} />
       </Box>
-      {url ? <IconButton size="sm" icon="close" label="PR 入力をクリア" disabled={!!read(pending)}
+      {url ? <IconButton size="sm" icon="close" label={t.clearPr} disabled={!!read(pending)}
         onPress={() => { clearAction(); set(reviewInput, '') }} /> :
-        results ? <Toolbar label="レビュー依頼" gap="xs">
-          <IconButton size="sm" icon="refresh" label="レビュー依頼を更新" disabled={disabled} onPress={load} />
-          <IconButton size="sm" icon="close" label="レビュー依頼を閉じる" disabled={!!read(pending)} onPress={() => set(inbox, null)} />
+        results ? <Toolbar label={t.requests} gap="xs">
+          <IconButton size="sm" icon="refresh" label={t.refreshRequests} disabled={disabled} onPress={load} />
+          <IconButton size="sm" icon="close" label={t.closeRequests} disabled={!!read(pending)} onPress={() => set(inbox, null)} />
         </Toolbar> :
         !searching && <Button size="xs" variant="ghost" icon="branch" disabled={disabled}
-          onPress={load}>自分へのレビュー依頼を取得</Button>}
+          onPress={load}>{t.fetchRequests}</Button>}
     </Box>
-    {!!url && !pr && <Text size="xs" muted>GitHub の PR URL または owner/repo#番号を入力してください。</Text>}
+    {!!url && !pr && <Text size="xs" muted>{t.prHint}</Text>}
     {pr && reviewPanel(info, url, reviews, pr, false)}
     {feedback('inbox')}
     {results && <Stack gap="xs">
       <Text weight="medium" size="xs">{results.total
-        ? 'レビュー依頼 ' + results.total + ' 件 · 更新日時順' + (results.total > results.urls.length ? '（上位 ' + results.urls.length + ' 件）' : '')
-        : 'レビュー依頼はありません。'}</Text>
+        ? t.requestCount(results.total, results.urls.length)
+        : t.noRequests}</Text>
       {!!results.urls.length && (active()
-        ? <Text size="xs" muted>別の PR に接続するには、先に切断してください。</Text>
+        ? <Text size="xs" muted>{t.disconnectFirst}</Text>
         : reviewNotice(true))}
-      <List label="レビュー依頼">
+      <List label={t.requests}>
         {results.urls.map(link => {
           const key = reviewKey(link)
           return key && reviewPanel(info, link, reviews, key, true)
@@ -754,7 +781,7 @@ function reviewInbox(info: Diagnostic, reviews: Reviews, disabled: boolean) {
   </Stack>
 }
 
-const session = atom<import('./protocol').SessionState>({phase:'idle',text:''})
+const session = atom<SessionState<string>>({phase:'idle',text:''})
 let sequence = 0, pollAt = 0, failures = 0
 function active() { return ['busy','ready','unknown'].includes(read(session).phase) }
 async function sessionRequest(input:import('./protocol').SessionInput) {
@@ -763,11 +790,16 @@ async function sessionRequest(input:import('./protocol').SessionInput) {
   pollAt = Infinity
   if(input.mode==='start'){
     const pr=reviewKey(input.url)
-    set(session,{phase:'busy',text:'接続を準備中',pr:pr?pr.repository+'#'+pr.number:undefined,
+    set(session,{phase:'busy',text:t.preparing,pr:pr?pr.repository+'#'+pr.number:undefined,
       alias:input.spaceId?hostAlias({id:input.spaceId,account:input.account}):undefined})
-  }else if(input.mode==='shutdown'||input.mode==='stop')set(session,{...read(session),phase:'busy',text:'終了中'})
+  }else if(input.mode==='shutdown'||input.mode==='stop')set(session,{...read(session),phase:'busy',text:t.ending,ending:true})
   try {
-    const state = await plugin.request('review.session',input,{timeoutMs:45000})
+    const result = await plugin.request('review.session',input,{timeoutMs:45000})
+    const state = {
+      ...result,
+      text: typeof result.text === 'string' ? result.text : result.text[language],
+      warning: result.warning?.[language]
+    }
     if(ticket!==sequence)return
     failures=0
     const previous = read(session)
@@ -778,7 +810,9 @@ async function sessionRequest(input:import('./protocol').SessionInput) {
       set(inbox,null)
     }
     if(previous.phase!==state.phase || previous.text!==state.text || previous.alias!==state.alias ||
-       previous.selecting!==state.selecting || previous.warning!==state.warning || previous.sessionId!==state.sessionId || previous.auth!==state.auth || previous.agents!==state.agents || previous.pr!==state.pr || previous.sha!==state.sha)set(session,state)
+       previous.selecting!==state.selecting || previous.ending!==state.ending || previous.warning!==state.warning ||
+       previous.sessionId!==state.sessionId || !sameTools(previous.auth,state.auth) || !sameTools(previous.agents,state.agents) ||
+       previous.pr!==state.pr || previous.sha!==state.sha)set(session,state)
     if((['busy','unknown'].includes(previous.phase) && state.phase!=='busy') ||
        (previous.phase==='ready' && !active()))void refresh()
   } catch {
@@ -786,8 +820,8 @@ async function sessionRequest(input:import('./protocol').SessionInput) {
       const {alias,pr,sessionId}=read(session)
       failures++
       set(session,{alias,pr,sessionId,...(failures>=3?
-        {phase:'unknown',text:'接続状態を取得できないため、自動再試行を終了しました。Codespace は稼働中の可能性があります。'}:
-        {phase:'busy',text:'状態を再確認中（'+failures+'/2）'})})
+        {phase:'unknown',text:t.pollFailed}:
+        {phase:'busy',text:t.retry(failures)})})
     }
   } finally {
     if(ticket===sequence)pollAt=Date.now()+(read(session).phase==='ready'&&!read(session).selecting?30000:1500)
@@ -800,7 +834,8 @@ async function desktop(input:import('./protocol').DesktopInput){
   if(read(session).sessionId!==id||(read(toolsState).id===id&&read(toolsState).busy))return
   set(toolsState,{id,busy:true})
   const result=await plugin.request('review.desktop',input,{timeoutMs:45000})
-    .catch(()=>({message:'応答を確認できません。もう一度一覧を確認してください。'}))
+    .then(result => ({ ...result, message: result.message[language] }))
+    .catch(()=>({message:t.responseFailed}))
   if(read(toolsState).id===id)set(toolsState,{id,...result})
   if(input.action==="open"&&read(session).phase==="ready"&&read(session).sessionId===id)await sessionRequest({mode:"read"})
 }
@@ -811,13 +846,13 @@ function cleanup(id: string) {
   const pick = view?.confirm
   const load = () => desktop({ action: 'list', sessionId: id })
   if (!view?.items) return <Button size="xs" variant="ghost" icon="settings" disabled={!!view?.busy}
-    onPress={load}>旧接続先を整理</Button>
+    onPress={load}>{t.cleanup}</Button>
   return <Stack gap="sm">
     <Row gap="xs" justify="between" wrap>
-      <Text size="xs" weight="semibold">旧接続先</Text>
-      <Toolbar label="旧接続先の操作" gap="xs">
-        <IconButton size="xs" icon="refresh" label="候補を再取得" onPress={load} />
-        <IconButton size="xs" icon="close" label="閉じる" onPress={() => set(toolsState, { id: '' })} />
+      <Text size="xs" weight="semibold">{t.oldConnections}</Text>
+      <Toolbar label={t.cleanupActions} gap="xs">
+        <IconButton size="xs" icon="refresh" label={t.refetch} onPress={load} />
+        <IconButton size="xs" icon="close" label={t.close} onPress={() => set(toolsState, { id: '' })} />
       </Toolbar>
     </Row>
     {!pick && !view.remove && view.message && <Text size="xs" muted>{view.message}</Text>}
@@ -825,66 +860,66 @@ function cleanup(id: string) {
       <Text size="xs" weight="semibold">{reg.name}</Text>
       <Text size="xs" muted>{'127.0.0.1:' + reg.port}</Text>
       {view.remove === reg.token ? <Stack gap="sm">
-        <Callout tone="warning" title="登録を解除">
-          <Text size="xs">旧名から所有者を判別できません。接続先とポートを確認してください。この端末の関連行は削除され、再利用するには再登録が必要です。Codespace とファイルは残ります。</Text>
+        <Callout tone="warning" title={t.unregister}>
+          <Text size="xs">{t.unregisterInfo}</Text>
         </Callout>
         <Row gap="xs" wrap>
-          <Button size="xs" variant="ghost" onPress={() => set(toolsState, { ...state, remove: undefined })}>キャンセル</Button>
-          <Button size="xs" tone="danger" onPress={() => desktop({ action: 'unregister', sessionId: id, token: reg.token })}>この登録を解除する</Button>
+          <Button size="xs" variant="ghost" onPress={() => set(toolsState, { ...state, remove: undefined })}>{t.cancel}</Button>
+          <Button size="xs" tone="danger" onPress={() => desktop({ action: 'unregister', sessionId: id, token: reg.token })}>{t.removeThis}</Button>
         </Row>
-      </Stack> : <Button size="xs" onPress={() => set(toolsState, { ...state, confirm: undefined, remove: reg.token })}>登録解除を確認</Button>}
+      </Stack> : <Button size="xs" onPress={() => set(toolsState, { ...state, confirm: undefined, remove: reg.token })}>{t.confirmRemove}</Button>}
     </Box>)}
     {!view.remove && view.items.map(item => {
       const chosen = pick && pick.hostId === item.hostId && pick.projectId === item.projectId
       if (pick && !chosen) return null
       return <Box key={item.hostId + item.projectId} gap="xs">
-        <Text size="xs">{item.label + ' · ' + item.branch}</Text>
+        <Text size="xs">{(item.label || t.orphan(item.hostId.slice('runtime:'.length))) + ' · ' + item.branch}</Text>
         {chosen ? <Stack gap="xs">
-          <Text size="xs">このホストに接続する全員の表示が変わります。ファイルと履歴は残ります。</Text>
+          <Text size="xs">{t.visibilityInfo}</Text>
           <Row gap="xs" wrap>
-            <Button size="xs" variant="ghost" onPress={() => set(toolsState, { ...state, confirm: undefined })}>キャンセル</Button>
-            <Button size="xs" onPress={() => desktop({ action: 'toggle', sessionId: id, item })}>{item.hidden ? '再表示する' : '非表示にする'}</Button>
+            <Button size="xs" variant="ghost" onPress={() => set(toolsState, { ...state, confirm: undefined })}>{t.cancel}</Button>
+            <Button size="xs" onPress={() => desktop({ action: 'toggle', sessionId: id, item })}>{item.hidden ? t.show : t.hide}</Button>
           </Row>
-        </Stack> : <Button size="xs" onPress={() => set(toolsState, { ...state, remove: undefined, confirm: item })}>{item.hidden ? '再表示を確認' : '非表示を確認'}</Button>}
+        </Stack> : <Button size="xs" onPress={() => set(toolsState, { ...state, remove: undefined, confirm: item })}>{item.hidden ? t.confirmShow : t.confirmHide}</Button>}
       </Box>
     })}
   </Stack>
 }
 
 function connectionStatus(item?: Item) {
-  const { phase, text, agents, auth, warning, pr, sha, alias, sessionId, selecting } = read(session)
+  const { phase, text, agents, auth, warning, pr, sha, alias, sessionId, selecting, ending } = read(session)
   const disconnect = () => sessionRequest({ mode: 'stop' })
   if (phase === 'unknown') return <Stack gap="sm">
     <Callout tone="warning" title={pr}>{text}</Callout>
     <Row gap="xs" wrap>
-      <Button size="xs" icon="refresh" onPress={() => sessionRequest({ mode: 'read' })}>状態を再取得</Button>
-      <Button size="xs" variant="ghost" onPress={disconnect}>接続を中止</Button>
+      <Button size="xs" icon="refresh" onPress={() => sessionRequest({ mode: 'read' })}>{t.retryStatus}</Button>
+      <Button size="xs" variant="ghost" onPress={disconnect}>{t.cancelConnect}</Button>
     </Row>
   </Stack>
   if (phase === 'error') return <Callout tone="warning">{text}</Callout>
   if (!active()) return null
-  const title = pr ?? item?.display ?? 'PR レビュー'
+  const title = pr ?? item?.display ?? t.review
   if (phase === 'busy') {
-    const ending = ['終了中', '接続を終了中', '切断して停止中', '停止を確認中'].includes(text)
     return <Box padding="md" gap="sm" radius="lg" background="muted">
       <Text weight="semibold">{title}</Text>
       <Row gap="xs" justify="between" wrap>
         <Spinner label={text} />
-        {!ending && <Button size="xs" variant="ghost" onPress={disconnect}>中止</Button>}
+        {!ending && <Button size="xs" variant="ghost" onPress={disconnect}>{t.cancelOperation}</Button>}
       </Row>
     </Box>
   }
   const tools = read(toolsState)
   const view = tools.id === sessionId ? tools : undefined
-  const authenticated = auth === 'Codex 認証済み / Claude Code 認証済み'
-  const installed = agents === 'Codex 導入済み / Claude Code 導入済み'
+  const authenticated = auth?.codex === 'in' && auth.claude === 'in'
+  const installed = agents?.codex === 'existing' && agents.claude === 'existing'
+  const needsLogin = auth?.codex === 'out' || auth?.claude === 'out'
   const complete = installed && authenticated
   return <Box key="connected" padding="md" gap="sm" radius="lg" background="muted">
     <Stack gap="xs">
       <Row align="center" justify="between" gap="xs" wrap>
-        <Badge tone="success">{'接続中' + (sha ? ' · ' + sha : '')}</Badge>
+        <Badge tone="success">{t.connected + (sha ? ' · ' + sha : '')}</Badge>
         {sessionId && read(snapshot) && <IconButton icon="branch" size="xs"
-          label={read(browseReviews) ? 'PR 検索を閉じる' : '別の PR を検索'}
+          label={read(browseReviews) ? t.closeSearch : t.anotherPr}
           variant={read(browseReviews) ? 'solid' : 'ghost'} onPress={() => set(browseReviews, !read(browseReviews))} />}
       </Row>
       <Text weight="semibold">{title}</Text>
@@ -893,38 +928,38 @@ function connectionStatus(item?: Item) {
     {warning && <Callout tone="warning">{warning}</Callout>}
     {sessionId && <Stack align="stretch" gap="xs">
       <Button size="sm" variant="solid" tone="accent" icon="folder" disabled={!!view?.busy || !!selecting}
-        onPress={() => desktop({ action: 'open', sessionId })}>ワークスペースを開く</Button>
-      {selecting && <Spinner label="ワークスペースを選択中" />}
-      {view?.busy && <Spinner label="接続先を確認中" />}
+        onPress={() => desktop({ action: 'open', sessionId })}>{t.openWorkspace}</Button>
+      {selecting && <Spinner label={t.selecting} />}
+      {view?.busy && <Spinner label={t.checkingTarget} />}
       {!view?.items && view?.message && view.message !== warning && <Text size="xs">{view.message}</Text>}
     </Stack>}
     {!complete && <Stack gap="xs">
-      {agents && (!installed || !auth) && <Text size="xs">{agents}</Text>}
-      {auth && <Text size="xs" tone={authenticated ? 'neutral' : 'warning'}>{auth}</Text>}
-      {auth?.includes('未認証') && <Text size="xs">ターミナルでログインしてください。</Text>}
-      {auth?.includes('Codex 未認証') && <Text size="xs">codex login --device-auth</Text>}
-      {auth?.includes('Claude Code 未認証') && <Text size="xs">claude auth login</Text>}
+      {agents && (!installed || !auth) && <Text size="xs">{toolLabel(agents)}</Text>}
+      {auth && <Text size="xs" tone={authenticated ? 'neutral' : 'warning'}>{toolLabel(auth)}</Text>}
+      {needsLogin && <Text size="xs">{t.signIn}</Text>}
+      {auth?.codex === 'out' && <Text size="xs">codex login --device-auth</Text>}
+      {auth?.claude === 'out' && <Text size="xs">claude auth login</Text>}
     </Stack>}
-    <Collapsible title="接続の詳細" defaultOpen={!!auth?.includes('未認証')}
+    <Collapsible title={t.connectionDetails} defaultOpen={needsLogin}
       onChange={open => { if (!open && view?.items) set(toolsState, { id: '' }) }}
-      description={complete ? 'Codex・Claude Code は導入済みで、認証も完了しています' : undefined}>
+      description={complete ? t.toolsReady : undefined}>
       <Stack gap="sm">
         {!view?.items && <Stack gap="xs">
-          <Text size="xs">接続先: {text}</Text>
-          {item && <Text size="xs" muted>{item.name} · {item.branch}</Text>}
-          {installed && auth && <Text size="xs">{agents}</Text>}
-          {complete && <Text size="xs">{auth}</Text>}
+          <Text size="xs">{t.destination(text)}</Text>
+          {item && <Text size="xs" muted>{item.name} · {branchLabel(item.branch)}</Text>}
+          {installed && auth && <Text size="xs">{toolLabel(agents)}</Text>}
+          {complete && <Text size="xs">{toolLabel(auth)}</Text>}
         </Stack>}
         {sessionId && cleanup(sessionId)}
       </Stack>
     </Collapsible>
     <Separator />
     <Row gap="xs" wrap>
-      <Button size="xs" variant="ghost" onPress={disconnect}>切断</Button>
+      <Button size="xs" variant="ghost" onPress={disconnect}>{t.disconnect}</Button>
       {alias && sessionId && <Button size="xs" icon="stop" variant="outline"
-        onPress={() => sessionRequest({ mode: 'shutdown', alias, sessionId })}>切断して停止</Button>}
+        onPress={() => sessionRequest({ mode: 'shutdown', alias, sessionId })}>{t.disconnectStop}</Button>}
     </Row>
-    <Text size="xs" muted>切断後も料金が発生する場合があります。{alias && sessionId && '停止すると、他の接続や処理も終了します。'}</Text>
+    <Text size="xs" muted>{t.billing}{alias && sessionId && t.stopWarning}</Text>
   </Box>
 }
 
@@ -939,21 +974,21 @@ function reviewPanel(info: Diagnostic, url: string, reviews: Reviews, pr: NonNul
   const name = pr.repository + '#' + pr.number
   const target = reviews.get(name)
   if (target === null) {
-    const warning = <Text size="xs" tone="warning">{name} に複数の候補があります。GitHub で確認してください。</Text>
+    const warning = <Text size="xs" tone="warning">{t.ambiguous(name)}</Text>
     return compact ? <ListItem key={url}>{warning}</ListItem> : warning
   }
-  const label = !target ? '作成して接続' : target.state === 'Shutdown' ? '再開して接続' :
-    target.state === 'Available' ? '接続' : '起動を待って接続'
+  const label = !target ? t.createConnect : target.state === 'Shutdown' ? t.resumeConnect :
+    target.state === 'Available' ? t.connect : t.waitConnect
   const disabled = active() || read(busy) || read(stale) || !!read(switching) || !!read(consent)
   const connect = () => startReview(info.account, url, target)
   if (compact) return <ListItem key={url} disabled={disabled} onPress={connect} icon="branch">
-    {actionLabel(name, ' · ', label)}
+    {actionLabel(name, label)}
   </ListItem>
   if (active() && read(session).pr === name) return null
   return <Box gap="sm" padding="sm" radius="md" background="muted">
     <Text weight="semibold">{name}</Text>
     {target && <Text size="xs" muted>{target.name}</Text>}
-    {active() ? <Text size="xs" muted>別の PR に接続するには、先に切断してください。</Text> :
+    {active() ? <Text size="xs" muted>{t.disconnectFirst}</Text> :
       <Stack gap="sm">
         {reviewNotice(!target)}
         <Button variant="solid" tone="accent" size="sm" disabled={disabled} onPress={connect}>{label}</Button>
@@ -983,14 +1018,14 @@ function reviewRow(item: Item, ref: string, duplicate: boolean, enabled: boolean
     <Box direction="row" align="center" gap="sm" wrap>
       <Box grow width={134} gap="xs">
         <Text weight="semibold">{ref}</Text>
-        <Text size="xs" muted truncate>{stateLabel(item.state)} · {item.branch}</Text>
+        <Text size="xs" muted truncate>{stateLabel(item.state)} · {branchLabel(item.branch)}</Text>
       </Box>
-      {enabled && <Button size="xs" icon="plug" disabled={blocked} tooltip={item.name + ' · ' + item.branch}
-        onPress={() => startReview(account, ref, item)}>{item.state === 'Shutdown' ? '再開して接続' : '接続'}</Button>}
+      {enabled && <Button size="xs" icon="plug" disabled={blocked} tooltip={item.name + ' · ' + branchLabel(item.branch)}
+        onPress={() => startReview(account, ref, item)}>{item.state === 'Shutdown' ? t.resumeConnect : t.connect}</Button>}
     </Box>
     {(!item.dedicated || duplicate) && <Text size="xs" muted>{item.name}</Text>}
     {warnings(item)}
-    {duplicate && <Text size="xs" tone="warning">同じ PR に複数の候補があります。GitHub で確認してください。</Text>}
+    {duplicate && <Text size="xs" tone="warning">{t.duplicatePr}</Text>}
   </Box>
 }
 
@@ -1054,7 +1089,7 @@ function list({ items, totals, layout, aliases, reviews, requests }: ViewIndex, 
     {inboxView}
     <Stack gap="xs">
       {visible.tabs}
-      <Input label="検索" labelHidden type="search" placeholder="検索・作成: owner/repo"
+      <Input label={t.search} labelHidden type="search" placeholder={t.searchHint}
         value={term} disabled={disabled} onChange={v => {
           clearAction()
           if (reviewKey(v)) {
@@ -1068,15 +1103,15 @@ function list({ items, totals, layout, aliases, reviews, requests }: ViewIndex, 
       {prepareRepository(items, info, term)}
     </Stack>
     {visible.pager}
-    {visible.canConnect && (!ref || reviews.get(ref) === null) && !urls?.length && <Text size="xs" muted>{reviewRisk}</Text>}
+    {visible.canConnect && (!ref || reviews.get(ref) === null) && !urls?.length && <Text size="xs" muted>{t.risk}</Text>}
     {entries.length ? <Stack gap="xs">{entries}</Stack>
       : repositoryKey(term) || visible.pinned ? null
       : <Box paddingY="lg" align="center" gap="sm">
-          <Text size="sm" weight="medium">{totals.全件 ? '条件に一致する環境はありません。' : '環境はまだありません。'}</Text>
-          {totals.全件 > 0 && (term || mode !== '全件')
+          <Text size="sm" weight="medium">{totals.all ? t.noMatches : t.noSpaces}</Text>
+          {totals.all > 0 && (term || mode !== 'all')
             ? <Button size="xs" variant="ghost" disabled={disabled}
-                onPress={() => { clearAction(); set(query, ''); set(page, 0); set(filter, '全件') }}>絞り込みを解除</Button>
-            : <Text size="xs" muted>検索欄に owner/repo を入力すると、環境を作成できます。</Text>}
+                onPress={() => { clearAction(); set(query, ''); set(page, 0); set(filter, 'all') }}>{t.clearFilters}</Button>
+            : <Text size="xs" muted>{t.createHint}</Text>}
         </Box>}
   </Stack>
   if (idle && inboxView) visible.idle = { inbox: inboxView, content }
@@ -1093,15 +1128,15 @@ function offline(data: ViewIndex | null | undefined) {
   const recovered = message && message.alias !== creation && message.alias !== 'inbox' &&
     !aliases.has(message.alias) && !data?.aliases.has(message.alias)
   if (data && !aliases.size && status !== null && !recovered) return null
-  return <Collapsible title="この端末の中継" open={read(recovery)} disabled={!!read(pending)}
+  return <Collapsible title={t.localRelay} open={read(recovery)} disabled={!!read(pending)}
     onChange={async open => {
       clearAction()
       set(recovery, open)
-      if (open) await action('', '確認中', () => inspect(generation))
+      if (open) await action('', t.checking, () => inspect(generation))
     }}>
     <Stack gap="sm">
       {recovered && <Text size="sm">{message.text}</Text>}
-      {!aliases.size && <Text size="sm">{read(pending) ? '確認中…' : status?.unavailable ? '中継の状態を確認できません。' : '一覧にない中継設定はありません。'}</Text>}
+      {!aliases.size && <Text size="sm">{read(pending) ? t.checkingRelay : status?.unavailable ? t.relayUnknown : t.noOtherRelays}</Text>}
       {Array.from(aliases, alias => <Stack key={alias} gap="xs">
         <Text size="sm">{alias}</Text>
         {confirmation(alias) ?? <Row gap="xs" wrap>{relayControls(alias, false)}{relayControls(alias, true)}</Row>}
@@ -1124,24 +1159,24 @@ function setting(label: string, value: string, options: { label: string, value: 
 function accountSettings(info: Diagnostic | null) {
   const other = read(switching)
   return <Box gap="sm" padding="md" background="muted" radius="lg">
-    {setting('自動チェック', read(interval),
-      [{ value: '0', label: 'オフ' }, { value: '30', label: '30秒ごと' },
-        { value: '60', label: '1分ごと' }, { value: '300', label: '5分ごと' }],
+    {setting(t.autoCheck, read(interval),
+      [{ value: '0', label: t.off }, { value: '30', label: t.every30 },
+        { value: '60', label: t.every60 }, { value: '300', label: t.every300 }],
       value => { set(interval, value); lastCheck = Date.now(); nextCheck = 0 })}
-    <Text size="xs" muted>{read(interval) === '0' ? '更新ボタンから手動で更新できます。'
-      : '一覧を表示している間だけ更新します。起動中・停止中は、最長2分間、5秒ごとに状態を確認します。'}</Text>
+    <Text size="xs" muted>{read(interval) === '0' ? t.manualRefresh
+      : t.intervalHelp}</Text>
     {info && !info.others?.length && <Text size="xs">GitHub CLI · @{info.account.login}</Text>}
     {!!info?.others?.length && setting('GitHub CLI', other || info.account.login,
       [info.account, ...info.others].map(o => ({ label: '@' + o.login, value: o.login })),
       login => { clearAction(); set(switching, login === info.account.login ? '' : login) },
-      read(busy)||active(), 'GitHub CLI のアカウント')}
+      read(busy)||active(), t.ghAccount)}
     {other && <Stack gap="xs">
-      <Text size="xs">端末で切り替えてから一覧を更新してください。他の gh 操作にも反映されます。</Text>
-      {command({ action: 'switch', login: other }, '切り替えコマンド')}
+      <Text size="xs">{t.switchInfo}</Text>
+      {command({ action: 'switch', login: other })}
     </Stack>}
     <Separator />
-    <Text size="xs" muted>消去すると自動読み込みは解除されます。認証と中継の設定は維持されます。</Text>
-    <Button size="xs" variant="outline" disabled={read(busy)||active()} onPress={forget}>表示履歴を消去</Button>
+    <Text size="xs" muted>{t.forgetInfo}</Text>
+    <Button size="xs" variant="outline" disabled={read(busy)||active()} onPress={forget}>{t.forget}</Button>
   </Box>
 }
 
@@ -1157,32 +1192,33 @@ export default function CodespacesPanel() {
           {info && <Text size="xs" muted truncate>@{info.account.login}</Text>}
         </Row>
         {data && !read(stale) ? <Row gap="xs" wrap>
-          <Text size="xs" muted>最終更新 {data.updated} · {data.view.totals.全件} 件</Text>
-          <Text size="xs" muted>稼働中 {data.view.totals.稼働中}</Text>
-          {data.view.totals.要確認 > 0 && <Text size="xs" tone="warning">要確認 {data.view.totals.要確認}</Text>}
-        </Row> : <Text size="xs" muted>{read(stale) ? '更新できませんでした' : read(loading) ? '更新中…' : 'github.com'}</Text>}
+          <Text size="xs" muted>{t.updated(data.updated, data.view.totals.all)}</Text>
+          <Text size="xs" muted>{t.running} {data.view.totals.running}</Text>
+          {data.view.totals.attention > 0 && <Text size="xs" tone="warning">{t.attention} {data.view.totals.attention}</Text>}
+        </Row> : <Text size="xs" muted>{read(stale) ? t.refreshFailed : read(loading) ? t.refreshing : 'github.com'}</Text>}
       </Box>
-      {read(loading) && <Spinner label={data ? '前回の一覧を更新中' : '更新中'} labelHidden />}
-      <Toolbar label="一覧の操作" gap="xs">
-        <IconButton size="xs" label="更新" icon="refresh" disabled={read(busy)} onPress={() => refresh()} />
-        <IconButton size="xs" label="アカウント設定" icon="settings" variant={read(accountOpen) ? 'solid' : 'ghost'}
+      {read(loading) && <Spinner label={data ? t.updatingList : t.updating} labelHidden />}
+      <Toolbar label={t.listActions} gap="xs">
+        <IconButton size="xs" label={t.refresh} icon="refresh" disabled={read(busy)} onPress={() => refresh()} />
+        <IconButton size="xs" label={t.accountSettings} icon="settings" variant={read(accountOpen) ? 'solid' : 'ghost'}
           disabled={!!read(pending)} onPress={() => set(accountOpen, !read(accountOpen))} />
       </Toolbar>
     </Box> : <Stack gap="sm">
       <Heading level={1}>GitHub Codespaces</Heading>
-      <Text size="sm" muted>GitHub CLI で一覧を取得し、次回以降も表示します。環境の起動や接続は行いません。</Text>
-      <Button variant="solid" icon="cloud" tone="accent" disabled={read(busy)} onPress={() => refresh()}>GitHub から取得</Button>
+      <Text size="sm">{t.description}</Text>
+      <Text size="sm" muted>{t.intro}</Text>
+      <Button variant="solid" icon="cloud" tone="accent" disabled={read(busy)} onPress={() => refresh()}>{t.fetch}</Button>
     </Stack>}
     {(!data || !info) && connectionStatus()}
     {connected && read(accountOpen) && accountSettings(info)}
     {read(failure) && <Callout tone="warning">{read(failure)}</Callout>}
-    {read(local) === null && <Callout tone="warning">端末の SSH 設定を確認できません。</Callout>}
+    {read(local) === null && <Callout tone="warning">{t.sshUnavailable}</Callout>}
     {info?.scope === 'missing' && <Stack gap="xs">
-      <Text size="sm">端末で Codespaces の権限を追加してから、一覧を更新してください。</Text>
-      {command({ action: 'refresh' }, '認証コマンド')}
+      <Text size="sm">{t.scopeRequired}</Text>
+      {command({ action: 'refresh' })}
     </Stack>}
     {data && info ? list(data.view, info) : read(loading) && <Box minHeight={220} gap="sm">
-      <Skeleton lines={2} label="一覧を読み込み中" />
+      <Skeleton lines={2} label={t.loading} />
       <Skeleton shape="block" /><Skeleton shape="block" /><Skeleton shape="block" />
     </Box>}
     {(!read(loading) || data || read(recovery)) && offline(data?.view)}

@@ -56,7 +56,7 @@ test('legacy orphan must still match branch, host, root, single workspace and ol
   const x=fixture()
   x.environments.pop()
   const [candidate]=await oldProjects(x.host,x.job)
-  assert.match(candidate.label,/登録なし/)
+  assert.equal(candidate.label,'')
   for(const mutate of [x=>x.old.branch='wrong',x=>x.old.name='other',x=>x.old.path='/tmp',
       x=>x.workspaces.push({...x.old}),x=>x.environments[0].name='different',x=>x.host.partial=true]){
     const f=fixture()
@@ -125,7 +125,7 @@ test('unconfirmed desktop and server requests are bounded and reported',async()=
   x.job.repoId=x.current.projectId=x.job.id
   let requests=0
   x.job.link={read:async()=>{requests++;return {requested:true}}}
-  assert.match(await openWorkspace(x.host,x.job,()=>true,true,async()=>{}),/確認できません/)
+  assert.match((await openWorkspace(x.host,x.job,()=>true,true,async()=>{})).ja,/確認できません/)
   assert.equal(requests,3)
   assert.equal(x.actions.length,3)
 })
@@ -147,7 +147,7 @@ test('two legacy projects remain separate and offline registrations are read onl
   x.workspaces.shift()
   const report=await inspectLegacy(x.host,x.job)
   assert.equal(report.items.length,1)
-  assert.match(report.message,/操作不可.*web-pr-7-abcdef12/)
+  assert.match(report.message.ja,/操作不可.*web-pr-7-abcdef12/)
   assert.deepEqual(x.actions,[])
 })
 test('remote identity confirms an unlisted workspace only on the paired host',async()=>{
