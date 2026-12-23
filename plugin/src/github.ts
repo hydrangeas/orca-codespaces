@@ -1,31 +1,32 @@
+import { msg, prefixed, type Message } from './messages.ts'
 import type { Snapshot, Space } from './list'
 
 export type Account = { login: string, id: number }
 type Scope = 'present' | 'missing' | 'unknown'
 type Login = { login: string, verified: boolean, scope: Scope }
 export type Diagnostic = { account: Account, scope: Scope, others: Login[] | null, ssh: boolean, api: string }
-export type Result<T> = { value: T } | { error: string, retry?: 'account' | 'list' }
+export type Result<T> = { value: T } | { error: Message, retry?: 'account' | 'list' }
 type Run = (args: string[]) => Promise<string>
 const get = ['api', '--hostname', 'github.com', '--method', 'GET']
-const changed = '認証先が変更されました。アカウントを再確認してください。'
-const authError = 'この端末で gh auth status --hostname github.com を実行して認証状態を確認し、接続を再試行してください。'
+const changed = msg.accountChanged
+const authError = msg.checkAuth
 
 const messages = new Map([
   ['Account changed', changed],
-  ['OLD_CLI', 'GH-VERSION · gh は --slurp に対応していません。この端末の GitHub CLI を更新してください。'],
-  ['HTTP_401', 'HTTP 401 · ' + authError],
-  ['HTTP_403', 'HTTP 403 · アクセスが拒否されました。対象アカウントの権限と組織の利用制限を確認してください。'],
-  ['HTTP_404', 'HTTP 404 · 対象の API が見つからないか、アクセスできません。'],
-  ['RATE_LIMIT', 'GH-LIMIT · API の利用制限に達しました。時間をおいて再試行してください。'],
-  ['TIMEOUT', 'GH-TIMEOUT · 時間内に応答がありませんでした。再試行してください。'],
-  ['NETWORK', 'GH-NETWORK · GitHub に接続できません。ネットワークやプロキシの設定を確認してください。'],
-  ['BUFFER', 'GH-SIZE · 一覧の応答が大きすぎるため、取得を中止しました。'],
-  ['Unexpected owner', 'GH-OWNER · 所有者を照合できません。認証先を再確認してください。'],
-  ['Invalid page', 'GH-PAGE · ページの形式が想定と異なります。'],
-  ['Incomplete list', 'GH-COUNT · 取得件数が一致しません。再取得してください。'],
+  ['OLD_CLI', msg.ghVersion],
+  ['HTTP_401', prefixed('HTTP 401 · ', authError)],
+  ['HTTP_403', msg.ghForbidden],
+  ['HTTP_404', msg.ghNotFound],
+  ['RATE_LIMIT', msg.ghLimit],
+  ['TIMEOUT', msg.ghTimeout],
+  ['NETWORK', msg.ghNetwork],
+  ['BUFFER', msg.ghSize],
+  ['Unexpected owner', msg.ghOwner],
+  ['Invalid page', msg.ghPage],
+  ['Incomplete list', msg.ghCount],
 ])
 
-function explain(cause: unknown, fallback: string): string {
+function explain(cause: unknown, fallback: Message): Message {
   const code = cause instanceof Error ? cause.message : ''
   return messages.get(code === 'HTTP_429' ? 'RATE_LIMIT' : code) ?? fallback
 }
@@ -113,7 +114,7 @@ export function parseSpace(raw: unknown, account: Account): Space {
   const space: Space = {
     id: id(item.id), name: text(item.name), state: text(item.state),
     owner: text(record(repo.owner).login), repo: text(repo.name),
-    branch: typeof status.ref === 'string' && status.ref ? status.ref : 'ブランチ未取得'
+    branch: typeof status.ref === 'string' && status.ref ? status.ref : ''
   }
   if (typeof item.display_name === "string" && item.display_name) space.display = item.display_name
   if (pr) space.pr = Number(pr[1])
@@ -128,15 +129,15 @@ export async function listSpaces(run: Run, expected: Account): Promise<Result<Sn
   let error = authError
   try {
     if (!await matches(run, expected)) return { error: changed }
-    error = 'GH-CLI · 一覧の取得に失敗しました。この端末で gh のバージョンと認証状態を確認してください。'
+    error = msg.ghList
     const output = await run([...get, '--paginate', '--slurp', '/user/codespaces'])
-    error = 'GH-JSON · 一覧の応答を JSON として読み取れません。'
+    error = msg.ghJson
     const pages: unknown = JSON.parse(output)
     if (!Array.isArray(pages) || !pages.length) throw new Error('Invalid page')
     const spaces = new Map<number, Space>()
     const total = record(pages[0], 'Invalid page').total_count
     if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) throw new Error('Invalid page')
-    error = 'GH-ITEM · 環境の情報を読み取れません。'
+    error = msg.ghItem
     for (const raw of pages) {
       const page = record(raw, 'Invalid page')
       if (!Array.isArray(page.codespaces) || total !== page.total_count) throw new Error('Invalid page')

@@ -29,7 +29,7 @@ test('offline legacy registration only, one use by exact id, active retained',as
   const [row]=rows
   assert.equal(row.port,40200)
   assert.equal(row.name,x.old.name)
-  assert.match((await unregister(x.job,row.token,yes,yes)).message,/解除しました/)
+  assert.match((await unregister(x.job,row.token,yes,yes)).message.ja,/解除しました/)
   await unregister(x.job,row.token,yes,yes)
   assert.deepEqual(x.removals,[['environment','rm','--environment',x.old.id]])
   assert.equal(x.environments[0],x.active)
@@ -64,7 +64,7 @@ test('unknown removal outcome never reports success or retries',async()=>{
   const [row]=await x.list()
   const call=x.job.call
   x.job.call=async(...args)=>args[1]==='list'?call(...args):{removed:x.old}
-  assert.match((await unregister(x.job,row.token,yes,yes)).message,/確認できません/)
+  assert.match((await unregister(x.job,row.token,yes,yes)).message.ja,/確認できません/)
 })
 test('only refused loopback connections count as closed',async()=>{
   const server=createServer(socket=>socket.destroy())

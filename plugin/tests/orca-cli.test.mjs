@@ -18,6 +18,6 @@ test('CLI command uses argument array, accepts BOM and launcher notice',async()=
 })
 for(const [err,output,reason] of [[null,'','EMPTY'],[null,'secret','INVALID_JSON'],[{code:'EACCES'},'secret','EACCES'],[{killed:true},'secret','TIMEOUT'],[null,'{"ok":true,"result":{}}','FORMAT'],[{code:1},'{"error":{"code":"invalid_argument","message":"secret"}}','1/invalid_argument']]){
   test('safe CLI diagnosis '+reason,async()=>{
-    await assert.rejects(cliCall(target,(_f,_a,_o,done)=>done(err,output,'secret'))('environment','list'),e=>e.userText.includes(reason)&&!e.userText.includes('secret'))
+    await assert.rejects(cliCall(target,(_f,_a,_o,done)=>done(err,output,'secret'))('environment','list'),e=>Object.values(e.userText).every(text=>text.includes(reason)&&!text.includes('secret')))
   })
 }

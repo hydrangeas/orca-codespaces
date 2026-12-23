@@ -22,19 +22,19 @@ test('no requests on install, navigation persists across remount, forget removes
   const host = mockHost({ requests })
   const worker = await mountWorker(entry, { host })
   await worker.deactivate()
-  let view = await mount(panel, { host })
+  let view = await mount(panel, { locale: 'ja-JP', host })
   try {
     assert.deepEqual(host.calls, [])
     await view.press(load)
     await view.type({ label: '検索' }, 'api')
-    await view.select({ type: 'Tabs' }, '稼働中')
+    await view.select({ type: 'Tabs' }, 'running')
     await view.toggle(maple)
     await view.press(details)
     await view.setVisible(false)
     await view.setVisible(true)
     const persisted = view.persisted
     await view.unmount()
-    view = await mount(panel, { host, persisted })
+    view = await mount(panel, { locale: 'ja-JP', host, persisted })
     assert.ok(view.find({ text: 'SSH 設定を準備' }))
     assert.equal(view.valueOf({ label: '検索' }), 'api')
     assert.equal(view.find({ label: 'cedar' }), null)
@@ -58,13 +58,13 @@ test('refresh preserves the selected row while waiting, on failure and after reo
     n++
     if (n === 2) {
       await new Promise<void>(resolve => { release = resolve; began() })
-      return { error: 'offline', retry: 'list' as const }
+      return { error: { en: 'offline', ja: 'offline' }, retry: 'list' as const }
     }
     if (n === 3) { value.spaces.reverse(); value.spaces[1].name = 'renamed' }
     if (n === 4) value.spaces.splice(1, 1)
     return { value }
   } } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.toggle(maple)
@@ -94,7 +94,7 @@ test('account drift requires consent before another list, no selection reused', 
     'github.check': () => ({ value: { ...checked.value, account: { id, login: 'user' + id } } }),
     'github.list': () => { lists++; return { value: sample() } }
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.toggle(maple)
@@ -116,7 +116,7 @@ test('missing permission blocks reads, unknown scope allows them, account switch
       others: [{ login: 'other', scope: 'unknown' as const, verified: true }] } }),
     'github.list': () => { lists++; return { value: { ...sample(), spaces: [] } } }
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     assert.equal(lists, 0)
@@ -139,7 +139,7 @@ test('selection, cancel and filtering never start anything, setup and copy stay 
     'github.connect': request => { calls.push(request.operation); return { status: 'prepared' as const, existing: false } },
     'command.copy': request => { calls.push(request.action); return true }
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.toggle({ label: 'cedar' })
@@ -147,9 +147,9 @@ test('selection, cancel and filtering never start anything, setup and copy stay 
     await view.press({ text: 'キャンセル' })
     await view.toggle(maple)
     await view.press({ text: 'SSH 設定を準備' })
-    await view.select({ type: 'Tabs' }, '要確認')
+    await view.select({ type: 'Tabs' }, 'attention')
     assert.equal(view.find(details), null)
-    await view.select({ type: 'Tabs' }, '全件')
+    await view.select({ type: 'Tabs' }, 'all')
     assert.deepEqual(calls, [])
     await view.press({ text: 'SSH 設定を準備' })
     await view.press({ text: '設定を作成' })
@@ -176,7 +176,7 @@ test('one-click start, stop and restore use the selected alias and current gener
       return { status: 'idle' as const }
     }
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.toggle(maple)
@@ -203,7 +203,7 @@ test('offline recovery is explicit and needs no GitHub requests', async () => {
     'tunnel.overview': () => calls.length ? empty : ready,
     'tunnel.manage': request => { calls.push(request); return { status: 'idle' as const, restored: alias } }
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.toggle({ label: 'この端末の中継' })
     await view.press({ text: '中継を終了して通常設定に戻す' })
@@ -223,7 +223,7 @@ test('pending SSH setup stays in place until local inventory catches up', async 
     'tunnel.overview': () => prepared ? new Promise<Overview>(done => { resolve = done; started() }) : empty,
     'github.connect': () => { prepared = true; return { status: 'prepared' as const, existing: false } }
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.toggle(maple)
@@ -243,7 +243,7 @@ test('pending SSH setup stays in place until local inventory catches up', async 
 
 test('a submitted resume cannot be sent twice by toggling the row or reopening the panel', async () => {
   const host = mockHost({ requests: { ...requests, 'github.connect': { status: 'submitted' as const } } })
-  let view = await mount(panel, { host })
+  let view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.toggle({ label: 'cedar' })
@@ -255,7 +255,7 @@ test('a submitted resume cannot be sent twice by toggling the row or reopening t
     assert.ok(view.find({ type: 'Spinner' }))
     const persisted = view.persisted
     await view.unmount()
-    view = await mount(panel, { host, persisted })
+    view = await mount(panel, { locale: 'ja-JP', host, persisted })
     await view.settled()
     assert.equal(view.find({ text: '再開' }), null)
     assert.ok(view.find({ type: 'Spinner' }))
@@ -271,7 +271,7 @@ test('slow or unavailable clipboard retains the current row, command and details
     'tunnel.overview': () => { loads++; return ready },
     'command.copy': () => new Promise<boolean>(done => { resolve = done; started() })
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.toggle(maple)
@@ -310,7 +310,7 @@ test('visible checks accelerate after resume, keep details, pause for confirmati
     },
     'github.connect': () => { starts++; return { status: 'submitted' as const } }
   } })
-  let view = await mount(panel, { host })
+  let view = await mount(panel, { locale: 'ja-JP', host })
   async function advance(seconds: number) {
     now += seconds * 1000
     tick()
@@ -350,7 +350,7 @@ test('visible checks accelerate after resume, keep details, pause for confirmati
     assert.equal(reads, 5)
     const persisted = view.persisted
     await view.unmount()
-    view = await mount(panel, { host, persisted })
+    view = await mount(panel, { locale: 'ja-JP', host, persisted })
     await advance(600)
     assert.equal(reads, 5)
     await view.press(refresh)
@@ -366,7 +366,7 @@ test('visible checks accelerate after resume, keep details, pause for confirmati
 
 test('tab remount shows the previous row and details on the first frame, and forget clears it', async () => {
   const host = mockHost({ requests: { ...requests, 'tunnel.overview': trusted } })
-  let view = await mount(panel, { host })
+  let view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.type({ label: '検索' }, 'api')
@@ -379,7 +379,7 @@ test('tab remount shows the previous row and details on the first frame, and for
       const tree = panel.default()
       frames.push(JSON.stringify(tree))
       return tree
-    } }, { host, persisted })
+    } }, { locale: 'ja-JP', host, persisted })
     assert.ok(frames[0].includes('前回の一覧'))
     assert.ok(frames.every(frame => frame.includes('maple') && frame.includes('通常の SSH 設定')))
     assert.ok(frames.every(frame => !frame.includes('一覧を読み込み中')))
@@ -393,7 +393,7 @@ test('tab remount shows the previous row and details on the first frame, and for
 
 test('expired and wrong-account previews never render, relay control data is not retained', async () => {
   const host = mockHost({ requests: { ...requests, 'tunnel.overview': ready } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   await view.press(load)
   const { plugin } = view.persisted
   await view.unmount()
@@ -407,7 +407,7 @@ test('expired and wrong-account previews never render, relay control data is not
       const tree = panel.default()
       frames.push(JSON.stringify(tree))
       return tree
-    } }, { host, persisted: { plugin: { ...plugin, ...changes } } })
+    } }, { locale: 'ja-JP', host, persisted: { plugin: { ...plugin, ...changes } } })
     try { assert.ok(!frames[0].includes('maple')) }
     finally { await restored.unmount() }
   }
@@ -417,7 +417,7 @@ test('stopping is localized and only Shutdown allows resume', async () => {
   const value = sample()
   value.spaces[0].state = 'ShuttingDown'
   const host = mockHost({ requests: { ...requests, 'github.list': { value } } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press(load)
     await view.toggle({ label: 'cedar' })
@@ -436,7 +436,7 @@ test('idle relay stop and combined restore use a single guarded press', async ()
       'tunnel.overview': { ...ready, session: { ...session, active: 0 } },
       'tunnel.manage': request => { calls.push(request); return { status: 'idle' as const } }
     } })
-    const view = await mount(panel, { host })
+    const view = await mount(panel, { locale: 'ja-JP', host })
     try {
       await view.press(load)
       await view.toggle(maple)
@@ -449,7 +449,7 @@ test('idle relay stop and combined restore use a single guarded press', async ()
 })
 
 test('compact details stay scoped to the expanded space and settings keep accessible labels', async () => {
-  const view = await mount(panel, { host: mockHost({ requests: { ...requests, 'tunnel.overview': trusted } }) })
+  const view = await mount(panel, { locale: 'ja-JP', host: mockHost({ requests: { ...requests, 'tunnel.overview': trusted } }) })
   try {
     await view.press(load)
     await view.toggle(maple)

@@ -1,26 +1,43 @@
 # Codespaces for Orca
 
-Orca のサイドバーから GitHub Codespaces を検索・作成・再開できる非公式プラグインです。プルリクエストの URL やレビュー依頼から、対象のブランチを開いた Codespace に接続できます。
+Unofficial GitHub Codespaces panel. Uses Orca’s UI language (Japanese or English, default English).
 
-## はじめに
+## Install
 
-Orca 1.4.314 以降と同じプロファイルの Orca CLI、GitHub CLI、OpenSSH を用意します。GitHub CLI は github.com にサインインし、Codespaces を操作できる状態にしてください。
+Orca 1.4.314+ and its CLI, GitHub CLI, OpenSSH. Optional relay requires .NET 10+.
 
-1. Git でこのリポジトリをクローンし、ルートで `python3 scripts/package.py` を実行します。ビルドには Python 3.9 以降と .NET 10 SDK が必要です。
-2. `dist/` にできた ZIP を、自分だけが書き込めるフォルダーに展開します。
-3. Orca のプラグイン設定で、`orca-plugin.json` のあるフォルダーを開発プラグインとして追加します。コードと要求される権限を確認してから承認してください。
-4. 右ペインで「Codespaces」を開き、GitHub アカウントと対象のリポジトリを確認します。
+```sh
+gh auth status --hostname github.com
+gh auth refresh --hostname github.com --scopes codespace
+```
 
-## 接続方法
+Extract the ZIP privately. In Orca’s plugin settings, add the folder containing `orca-plugin.json` as a development plugin.
 
-| 目的 | 手順 |
-| --- | --- |
-| PR のコードをレビューする | [PR 専用の接続ガイド](plugin/PLAN-B.md) |
-| 既存の環境を使う、新規作成する | [Codespaces の操作と SSH 設定](plugin/README.md) |
-| ソースからビルドし、テストを実行する | [ビルドと検証](plugin/README.md#ビルドと検証) |
+## PR review
 
-**信頼できる PR と自分専用の端末でのみ使用してください。** PR 専用の接続では Codespace 内でコードが実行され、Orca Server、Codex、Claude Code の準備が行われます。接続前に[利用上の注意](plugin/README.md#接続前に確認すること)をお読みください。
+Enter a PR URL or `owner/repo#number`. Requires an open, same-repository PR and a Linux x64 Codespace.
 
-「切断」後も Codespace は稼働し、利用料金が発生する場合があります。作業終了時はファイルを保存し、「切断して停止」または [GitHub の Codespaces 一覧](https://github.com/codespaces) で停止を確認してください。
+- Trust the PR and devcontainer before connecting. Setup runs code and installs Orca Server, Codex and Claude Code as needed.
+- Use a private device. Process arguments can expose pairing codes. Port registrations persist after disconnecting.
+- Save work and **Disconnect and stop** to avoid continued [Codespaces](https://github.com/codespaces) compute charges.
 
-脆弱性の報告には [SECURITY.md](SECURITY.md) にある非公開窓口をご利用ください。
+```sh
+printenv CODESPACE_NAME
+git rev-parse HEAD
+git status --short
+```
+
+## Build and test
+
+Git checkout, Python 3.9+, .NET 10 SDK, Node.js 24.
+
+```sh
+python3 scripts/package.py
+cd plugin
+orca plugin types .
+npx --yes -p typescript@5.9.3 tsc --noEmit
+orca plugin check . --json
+orca plugin test . --json
+```
+
+[Security](SECURITY.md) · [MIT](LICENSE)

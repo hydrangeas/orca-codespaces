@@ -15,10 +15,10 @@ test('repository setup respects hidden environments and requires a separate conf
       return { status: 'submitted' as const }
     }
   } })
-  const view = await mount(panel, { host })
+  const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press({ text: 'GitHub から取得' })
-    await view.select({ type: 'Tabs' }, '稼働中')
+    await view.select({ type: 'Tabs' }, 'running')
     await view.type({ label: '検索' }, 'Harbor/Web')
     assert.equal(view.find({ text: 'harbor/web の環境を準備' }), null)
     await view.press({ text: '既存の環境をすべて表示' })

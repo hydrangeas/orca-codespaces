@@ -67,7 +67,7 @@ test('never returns partial lists, samples or raw error details', async () => {
     const result = await listSpaces(fake(account, reply, account).run, account)
     assert.ok(result.error)
     assert.equal(result.value, undefined)
-    assert.doesNotMatch(result.error, /private details/)
+    for (const message of Object.values(result.error)) assert.doesNotMatch(message, /private details/)
   }
 })
 
@@ -82,11 +82,11 @@ test('reports safe diagnostics without returning raw GitHub output', async () =>
   ]) {
     const gh = fake(account, new Error(failureCode(stderr)))
     const result = await listSpaces(gh.run, account)
-    assert.ok(result.error.startsWith(label))
-    assert.doesNotMatch(result.error, /private details/)
+    for (const message of Object.values(result.error)) assert.ok(message.startsWith(label))
+    for (const message of Object.values(result.error)) assert.doesNotMatch(message, /private details/)
   }
   const result = await listSpaces(fake(account, [{ total_count: 1, codespaces: [] }]).run, account)
-  assert.match(result.error, /GH-COUNT/)
+  for (const message of Object.values(result.error)) assert.match(message, /GH-COUNT/)
 })
 
 test('only allows list retry for a verified identity and non-auth list errors', async () => {
@@ -115,7 +115,7 @@ test('discovers github.com logins without accepting commands or exporting extra 
 
 test('discards discovery when active login changes during the check', async () => {
   const gh = fake(account, [{ login: 'second', active: true, state: 'success' }])
-  assert.match((await diagnose(gh.run, true, '1.10')).error, /認証先が変更されました/)
+  assert.match((await diagnose(gh.run, true, '1.10')).error.ja, /認証先が変更されました/)
 })
 
 test('checks exact scope names independently and never returns the raw scopes', async () => {

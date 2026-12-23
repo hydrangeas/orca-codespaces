@@ -14,7 +14,8 @@ run(["dotnet", "publish", "relay", "-c", "Release"], cwd=plugin, check=True)
 
 # Only tracked source files and the three required publish outputs are shipped.
 tracked = check_output(["git", "ls-files", "-z", "src", "relay", "tests"], cwd=plugin)
-files = ["orca-plugin.json", "README.md", "PLAN-B.md", "tsconfig.json"]
+docs = {"README.md", "SECURITY.md", "LICENSE"}
+files = ["orca-plugin.json", "tsconfig.json"]
 for name in tracked.decode().split("\0"):
     if name.endswith((".ts", ".tsx", ".mjs", ".cs", ".csproj")):
         files.append(name)
@@ -26,9 +27,10 @@ if not fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
     raise ValueError("Invalid plugin version")
 archive = dist / f"orca-codespaces-{version}.zip"
 with ZipFile(archive, "w") as output:
-    for name in sorted(files):
-        path = plugin / name
-        if path.is_symlink() or not path.resolve().is_relative_to(plugin):
+    for name in sorted([*docs, *files]):
+        base = root if name in docs else plugin
+        path = base / name
+        if path.is_symlink() or not path.resolve().is_relative_to(base):
             raise ValueError(name)
         entry = ZipInfo(name)
         entry.create_system = 3
