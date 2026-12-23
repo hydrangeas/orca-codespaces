@@ -211,19 +211,25 @@ test('a reader does not block the single writer and a crash releases its reserva
   const file = join(home, '.ssh', '.orca-relay.lock')
   await writeFile(file, '', { mode: 0o600 })
   const reader = new DatabaseSync(file)
-  t.after(() => reader.close())
-  reader.exec('BEGIN; SELECT name FROM sqlite_schema')
-  const options = { cwd: new URL('../', import.meta.url), env: { ...process.env, HOME: home, USERPROFILE: home } }
-  const module = "import {lock} from './relay/files.mjs'; const release = await lock('relay');"
-  const run = () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', module + 'release()'], options)
-  const owner = spawn(process.execPath, ['--input-type=module', '-e',
-    module + "console.log('locked'); process.stdin.resume()"], options)
-  t.after(() => owner.kill())
-  const end = once(owner, 'exit')
-  const result = await Promise.race([once(owner.stdout, 'data'), end])
-  assert.equal(String(result[0]).trim(), 'locked')
-  await assert.rejects(run(), error => /Error: busy/.test(error.stderr))
-  owner.kill('SIGKILL')
-  await end
-  await run()
+  try {
+    reader.exec('BEGIN; SELECT name FROM sqlite_schema')
+    const options = { cwd: new URL('../', import.meta.url), env: { ...process.env, HOME: home, USERPROFILE: home } }
+    const module = "import {lock} from './relay/files.mjs'; const release = await lock('relay');"
+    const run = () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', module + 'release()'], options)
+    const owner = spawn(process.execPath, ['--input-type=module', '-e',
+      module + "console.log('locked'); process.stdin.resume()"], options)
+    const end = once(owner, 'exit')
+    try {
+      const result = await Promise.race([once(owner.stdout, 'data'), end])
+      assert.equal(String(result[0]).trim(), 'locked')
+      await assert.rejects(run(), error => /Error: busy/.test(error.stderr))
+    } finally {
+      owner.kill('SIGKILL')
+      await end
+    }
+    await run()
+  } finally {
+    // Windows prevents cleanup of the temporary home while this file is open.
+    reader.close()
+  }
 })
