@@ -7,22 +7,22 @@ export type Diagnostic = { account: Account, scope: Scope, others: Login[] | nul
 export type Result<T> = { value: T } | { error: string, retry?: 'account' | 'list' }
 type Run = (args: string[]) => Promise<string>
 const get = ['api', '--hostname', 'github.com', '--method', 'GET']
-const changed = '認証先が変わりました。アカウントを再確認してください。'
-const authError = 'この端末で gh auth status --hostname github.com を確認し、接続を再試行してください。'
+const changed = '認証先が変更されました。アカウントを再確認してください。'
+const authError = 'この端末で gh auth status --hostname github.com を実行して認証状態を確認し、接続を再試行してください。'
 
 const messages = new Map([
   ['Account changed', changed],
-  ['OLD_CLI', 'GH-VERSION · gh が --slurp に未対応です。この端末のGitHub CLIを更新してください。'],
+  ['OLD_CLI', 'GH-VERSION · gh は --slurp に対応していません。この端末の GitHub CLI を更新してください。'],
   ['HTTP_401', 'HTTP 401 · ' + authError],
   ['HTTP_403', 'HTTP 403 · アクセスが拒否されました。対象アカウントの権限と組織の利用制限を確認してください。'],
-  ['HTTP_404', 'HTTP 404 · 対象のAPIが見つからないか、アクセスできません。'],
-  ['RATE_LIMIT', 'GH-LIMIT · APIの利用制限に達しました。時間を置いて再試行してください。'],
-  ['TIMEOUT', 'GH-TIMEOUT · 応答が時間内に届きませんでした。再試行してください。'],
-  ['NETWORK', 'GH-NETWORK · GitHubに接続できません。ネットワークやプロキシを確認してください。'],
-  ['BUFFER', 'GH-SIZE · 一覧の応答が大きすぎるため取得を中止しました。'],
+  ['HTTP_404', 'HTTP 404 · 対象の API が見つからないか、アクセスできません。'],
+  ['RATE_LIMIT', 'GH-LIMIT · API の利用制限に達しました。時間をおいて再試行してください。'],
+  ['TIMEOUT', 'GH-TIMEOUT · 時間内に応答がありませんでした。再試行してください。'],
+  ['NETWORK', 'GH-NETWORK · GitHub に接続できません。ネットワークやプロキシの設定を確認してください。'],
+  ['BUFFER', 'GH-SIZE · 一覧の応答が大きすぎるため、取得を中止しました。'],
   ['Unexpected owner', 'GH-OWNER · 所有者を照合できません。認証先を再確認してください。'],
   ['Invalid page', 'GH-PAGE · ページの形式が想定と異なります。'],
-  ['Incomplete list', 'GH-COUNT · 取得件数が合いません。再取得してください。'],
+  ['Incomplete list', 'GH-COUNT · 取得件数が一致しません。再取得してください。'],
 ])
 
 function explain(cause: unknown, fallback: string): string {
@@ -130,7 +130,7 @@ export async function listSpaces(run: Run, expected: Account): Promise<Result<Sn
     if (!await matches(run, expected)) return { error: changed }
     error = 'GH-CLI · 一覧の取得に失敗しました。この端末で gh のバージョンと認証状態を確認してください。'
     const output = await run([...get, '--paginate', '--slurp', '/user/codespaces'])
-    error = 'GH-JSON · 一覧の応答をJSONとして読み取れません。'
+    error = 'GH-JSON · 一覧の応答を JSON として読み取れません。'
     const pages: unknown = JSON.parse(output)
     if (!Array.isArray(pages) || !pages.length) throw new Error('Invalid page')
     const spaces = new Map<number, Space>()

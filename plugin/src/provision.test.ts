@@ -17,11 +17,11 @@ test('repository setup respects hidden environments and requires a separate conf
   } })
   const view = await mount(panel, { host })
   try {
-    await view.press({ text: 'GitHub から読み込む' })
+    await view.press({ text: 'GitHub から取得' })
     await view.select({ type: 'Tabs' }, '稼働中')
     await view.type({ label: '検索' }, 'Harbor/Web')
     assert.equal(view.find({ text: 'harbor/web の環境を準備' }), null)
-    await view.press({ text: '既存の環境を全件表示' })
+    await view.press({ text: '既存の環境をすべて表示' })
     assert.ok(view.find({ label: 'dune' }))
     await view.type({ label: '検索' }, 'Team/Web', { replace: true })
     const prepare = { text: 'team/web の環境を準備' }

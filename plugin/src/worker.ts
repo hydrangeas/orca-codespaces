@@ -25,7 +25,7 @@ export default function activate(api: OrcaWorkerApi): void {
     const controller = new AbortController()
     const client = localClient(controller.signal)
     if (client.error !== undefined) {
-      if(input.mode==='shutdown')return {...flow.read(),warning:'停止には GitHub CLI が必要です。設定を確認してください。'}
+      if(input.mode==='shutdown')return {...flow.read(),warning:'停止するには GitHub CLI が必要です。設定を確認してください。'}
       return {phase:'error',text:client.error}
     }
     if(input.mode==='shutdown')return flow.shutdown({run:client.run,signal:controller.signal},input.alias,input.sessionId)
@@ -56,7 +56,7 @@ export default function activate(api: OrcaWorkerApi): void {
   })
   api.panels.handle('github.check', async (_, { signal }) => {
     const { major, minor } = api.api
-    if (major !== 1 || minor < 2) return { error: 'Orcaを更新してください。Host API 1.2以降が必要です。' }
+    if (major !== 1 || minor < 2) return { error: 'Orca を更新してください。Host API 1.2 以降が必要です。' }
     const client = localClient(signal)
     if (client.error !== undefined) return { error: client.error }
     return diagnose(client.run, client.ssh, major + '.' + minor)

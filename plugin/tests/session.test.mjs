@@ -82,7 +82,7 @@ for(const mode of ['create','resume','reuse','shutdown','switched','external','l
     await flow.desktop({action:'open',sessionId:state.sessionId})
     assert.deepEqual(flow.read(),JSON.parse(JSON.stringify(flow.read())))
   }
-  if(success)assert.match(flow.read().agents,/取得失敗.*導入済み/)
+  if(success)assert.match(flow.read().agents,/取得に失敗.*導入済み/)
   assert.equal(calls.some(a=>a[1]==='activate'),success)
   if(success||mode==='mismatch'){
     assert.deepEqual(args.slice(0,2),['-F','none'])

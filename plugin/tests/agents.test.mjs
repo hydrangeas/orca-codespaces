@@ -50,7 +50,7 @@ print('ok')
   }finally{rmSync(home,{recursive:true,force:true})}
 })
 test('panel messages expose only recognized setup states',()=>{
-  assert.match(agentStatus({codex:'installed',claude:'download'}),/今回導入.*取得失敗/)
+  assert.match(agentStatus({codex:'installed',claude:'download'}),/今回導入.*取得に失敗/)
   assert.ok(!agentStatus({codex:'private detail'}).includes('private'))
 })
 

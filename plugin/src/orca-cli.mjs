@@ -65,15 +65,15 @@ export function cliCall(target=resolveCli(),run=execFile){
         const reason=/^(?:-?\d+|EACCES|ENOENT|EPERM|EBUSY|TIMEOUT|REJECTED|ERR_CHILD_PROCESS_STDIO_MAXBUFFER)$/.test(String(kind))?kind:'SPAWN'
         const detail=/unable to locate|cannot find module/i.test(diagnostic)?'ランチャーがアプリ本体または CLI を見つけられません。':
           /permission denied|access is denied|EACCES|EPERM/i.test(diagnostic)?'アクセスが拒否されました。':
-          /unknown command|unrecognized command|unknown flag/i.test(diagnostic)?'コマンド未対応です。Orca のバージョンを確認してください。':
+          /unknown command|unrecognized command|unknown flag/i.test(diagnostic)?'このコマンドはサポートされていません。Orca のバージョンを確認してください。':
           /profile|user data|userData/i.test(diagnostic)?'プロファイルを確認してください。':
-          'コマンドが失敗しました。'
+          'コマンドに失敗しました。'
         const code=response?.error?.code
         return reject(error(String(reason)+(['invalid_argument','not_found','internal_error','unavailable','unauthorized','permission_denied','runtime_unavailable'].includes(code)?'/'+code:''),detail))
       }
       if(response?.ok!==true||!response.result)return reject(error(text?'INVALID_JSON':'EMPTY','応答を確認できません。'))
       if(args[0]==='environment'&&args[1]==='list'&&!Array.isArray(response.result.environments))
-        return reject(error('FORMAT','環境一覧の形式が異なります。'))
+        return reject(error('FORMAT','環境一覧の形式が想定と異なります。'))
       resolve(response.result)
     }
     try{run(target.file,[...args,'--json'],{env,shell:false,windowsHide:true,encoding:'utf8',timeout:30000,maxBuffer:4194304},done)}
@@ -84,8 +84,8 @@ export function cliCall(target=resolveCli(),run=execFile){
 export async function probeCli(target){
   try{
     await cliCall(target)('environment','list')
-    return {phase:'checked',text:'Orca CLI 確認済み'}
+    return {phase:'checked',text:'Orca CLI の確認が完了しました'}
   }catch(e){
-    return {phase:'error',text:(e.userText??'Orca CLI [INIT] 初期化失敗。')+' Codespace の作成・再開は行っていません。'}
+    return {phase:'error',text:(e.userText??'Orca CLI [INIT] 初期化に失敗しました。')+' Codespace の作成・再開は行っていません。'}
   }
 }

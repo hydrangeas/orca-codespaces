@@ -60,9 +60,9 @@ export function runFile(file, args, options, failure, input) {
 
 /** @param {AbortSignal} signal */
 export function localClient(signal) {
-  if (!['win32', 'darwin', 'linux'].includes(platform)) return { error: '未対応のOSです。' }
+  if (!['win32', 'darwin', 'linux'].includes(platform)) return { error: 'この OS はサポートされていません。' }
   const gh = locate('gh.exe')
-  if (!gh) return { error: 'この端末にGitHub CLIをインストールし、PATHを確認してOrcaを再起動してください。' }
+  if (!gh) return { error: 'この端末に GitHub CLI をインストールし、PATH を確認してから Orca を再起動してください。' }
   const ssh = locate('ssh.exe')
   const local = localPaths()
   return {

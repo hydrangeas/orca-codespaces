@@ -32,7 +32,7 @@ export function sample(): Snapshot {
 function expiryReason(space: Space, timestamp: number) {
   if (space.state !== 'Shutdown' || !space.expiresAt) return
   const remaining = Date.parse(space.expiresAt) - timestamp
-  if (remaining <= 6 * 3600000) return remaining <= 0 ? '削除予定時刻を経過' : '削除まで6時間以内'
+  if (remaining <= 6 * 3600000) return remaining <= 0 ? '削除予定時刻を過ぎています' : '削除まで6時間以内'
 }
 
 // Timestamps may change the warnings even when GitHub returns identical spaces.
@@ -63,8 +63,8 @@ export function rows({ now, spaces }: Snapshot) {
     const reasons: string[] = []
     const expiry = expiryReason(space, timestamp)
     if (expiry) reasons.push(expiry)
-    if (space.unpushed) reasons.push('未pushの変更あり')
-    if (space.uncommitted) reasons.push('未コミットの変更あり')
+    if (space.unpushed) reasons.push('未 push の変更があります')
+    if (space.uncommitted) reasons.push('未コミットの変更があります')
     return { ...space, reasons }
   })
 }
