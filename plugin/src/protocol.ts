@@ -1,0 +1,29 @@
+import type { CopyRequest } from './commands'
+import type { Snapshot } from './list'
+import type { Account, Diagnostic, Result } from './github'
+
+export type SessionInput = { mode:'read'|'stop', probe?:boolean } | {mode:'shutdown',alias:string,sessionId:string} | { mode:'start', account:Account, url:string, spaceId:number|null, resume:boolean, confirmed:true }
+export type SessionState = {phase:string,text:string,sessionId?:string,selecting?:boolean,warning?:string,auth?:string,agents?:string,alias?:string,pr?:string,sha?:string}
+
+export type Registration = {token:string,name:string,port:number}
+export type Legacy = {hostId:string,projectId:string,label:string,branch:string,hidden:boolean}
+export type DesktopInput = {sessionId:string} & ({action:'open'|'list'}|{action:'unregister',token:string}|{action:'toggle',item:Legacy})
+declare module 'orca' {
+  interface PluginPanelEvents { 'review.closed':string }
+  interface PluginRequests {
+    'review.desktop': { input: DesktopInput, output: {items?:Legacy[],registrations?:Registration[],message:string} }
+    'review.session': { input:SessionInput, output:SessionState }
+    "github.requests": { input: Account, output: Result<{urls:string[], total:number}> }
+    "github.review": { input: import("./review").Review, output: import("./review").Outcome }
+    'tunnel.overview': { output: import('./fast').Overview }
+    'tunnel.manage': { input: import('./fast').FastRequest, output: import('./fast').FastResult }
+    'command.copy': { input: CopyRequest, output: boolean }
+    'github.check': { output: Result<Diagnostic> }
+    'github.list': { input: Account, output: Result<Snapshot> }
+    'github.provision': {
+      input: import('./provision').Provision
+      output: { status: 'submitted' | 'unknown' } | { status: 'error', message: string }
+    }
+    'github.connect': { input: import('./connection').Request, output: import('./connection').Outcome }
+  }
+}

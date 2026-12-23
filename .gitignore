@@ -1,0 +1,37 @@
+# Local configuration and secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.token
+.npmrc
+.netrc
+*.local
+/private/
+
+# Editor settings, build output and archives
+.vscode/
+.idea/
+.DS_Store
+*.log
+*.zip
+*.tar.gz
+node_modules/
+.orca/
+coverage/
+dist/
+
+# Local development and verification notes
+/PROGRESS.md
+/experiments/
+/docs/*-probe.md
+/docs/*-workflow.md
+/docs/windows-test.md
+/docs/Restore-TestInclude.ps1
+*.fixture.json
+*.bak
+*.tmp
+__pycache__/
+*.py[cod]

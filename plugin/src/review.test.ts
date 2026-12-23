@@ -1,0 +1,186 @@
+import { assert, mockHost, mount, test } from 'orca/testing'
+import * as panel from './panel'
+import { sample } from './list'
+
+for (const reuse of ['','Shutdown','Available']) test('PR single action, reuse=' + reuse, async () => {
+  const account = { id: 17, login: 'demo' }
+  const url = 'https://github.com/team/web/pull/2'
+  const data=sample()
+  if(reuse)data.spaces.push({id:30,owner:'team',repo:'web',pr:2,state:reuse,name:'example',branch:'feature'})
+  const calls: string[] = []
+  const host = mockHost({ requests: {
+    'github.check': { value: { account, scope: 'present' as const, others: [], ssh: true, api: '1.10' } },
+    'github.list': { value:data },
+    'tunnel.overview': { configured: [], trusted: [], routes: [], session: null, unavailable: false },
+    'review.session': request => {
+      if(request.mode==='read')return {phase:'ready',text:'team-web-abc',pr:'team/web#2',alias:'orca-cs-17-30',sha:'01234567',agents:'Codex 今回導入 / Claude Code 導入済み'}
+      calls.push(request.mode)
+      if(request.mode==='stop')return {phase:'idle',text:''}
+      assert.deepEqual(request,{mode:'start',account,url,spaceId:reuse?30:null,resume:reuse==='Shutdown',confirmed:true})
+      return {phase:'ready',text:'team-web-abc',pr:'team/web#2',alias:'orca-cs-17-30',sha:'01234567',agents:'Codex 今回導入 / Claude Code 導入済み'}
+    }
+  } })
+  const view = await mount(panel, { host })
+  try {
+    await view.press({ text: 'GitHub から読み込む' })
+    await view.type({ label: 'PR URL' }, url)
+    assert.equal(view.valueOf({label:'検索'}),'')
+    assert.ok(view.find({label:'maple'}))
+    assert.ok(!JSON.stringify(view.persisted).includes(url))
+    assert.equal(calls.length,0)
+    await view.press({text:reuse==='Available'?'接続':reuse?'再開して接続':'作成して接続'})
+    assert.deepEqual(calls,['start'])
+    assert.ok(view.find({text:'Codex 今回導入 / Claude Code 導入済み'}))
+    assert.ok(view.find({label:'maple'}))
+    assert.ok(view.find({text:'接続中 · 01234567'}))
+    assert.ok(view.find({text:'自分へのレビュー依頼を取得'}))
+    assert.equal(view.valueOf({label:'PR URL'}),'')
+    await view.type({label:'検索'},'maple')
+    assert.ok(view.find({label:'maple'}))
+    assert.equal(view.find({label:'cedar'}),null)
+    await view.select({type:'Tabs'},'要確認')
+    assert.ok(view.find({text:'切断'}))
+    await view.press({text:'切断'})
+    assert.equal(view.valueOf({label:'検索'}),'maple')
+    assert.equal(view.find({text:'切断'}),null)
+    await view.select({type:'Tabs'},'全件')
+    await view.type({label:'検索'},'',{replace:true})
+    assert.ok(view.find({label:'cedar'}))
+    if(reuse)assert.ok(view.find({text:'example'}))
+    assert.deepEqual(calls,['start','stop'])
+    assert.deepEqual(view.errors,[])
+    assert.deepEqual(view.warnings,[])
+  } finally {await view.unmount()}
+})
+
+test('review inbox loads without provisioning and starts with one explicit press', async () => {
+  const account = { id: 17, login: 'demo' }
+  const url = 'https://github.com/team/web/pull/2'
+  const host = mockHost({requests:{
+    'github.check': {value:{account,scope:'present' as const, others:[],ssh:true,api:'1.10'}},
+    'github.list': {value:sample()},
+    'tunnel.overview': {configured:[],trusted:[],routes:[],session:null,unavailable:false},
+    'review.session':()=>({phase:'ready',text:'team-web-abc',pr:'team/web#2',alias:'orca-cs-17-30',sha:'01234567'}),
+    'github.requests': {value:{urls:[url], total:1}}
+  }})
+  const view = await mount(panel,{host})
+  try {
+    await view.press({text:'GitHub から読み込む'})
+    await view.press({text:'自分へのレビュー依頼を取得'})
+    await view.press({text:'team/web#2 · 作成して接続'})
+    assert.ok(view.find({text:'team/web#2'}))
+    assert.ok(view.find({text:'切断'}))
+    assert.deepEqual(view.errors,[])
+    assert.deepEqual(view.warnings,[])
+  } finally {await view.unmount()}
+})
+
+test('old PR search clears on startup, active row and agents restore by account and ID',async()=>{
+  const account={id:17,login:'demo'}
+  const url='https://github.com/team/web/pull/2'
+  const calls:string[]=[]
+  const host=mockHost({requests:{
+    'github.check':{value:{account,scope:'present' as const,others:[],ssh:true,api:'1.10'}},
+    'github.list':{value:sample()},
+    'tunnel.overview':{configured:[],trusted:[],routes:[],session:null,unavailable:false},
+    'review.session':req=>{
+      calls.push(req.mode)
+      return req.mode==='read'?{phase:'ready',alias:'orca-cs-17-2',pr:'orchard/api#24',text:'api-pr-24',agents:'Codex 導入済み / Claude Code 導入済み'}:{phase:'idle',text:''}
+    }
+  }})
+  const view=await mount(panel,{host,persisted:{plugin:{accountId:17,search:url}}})
+  try{
+    assert.deepEqual(calls,['read'])
+    assert.equal(view.valueOf({label:'検索'}),'')
+    assert.equal(view.valueOf({label:'PR URL'}),'')
+    assert.ok(view.find({label:'cedar'}))
+    assert.equal(view.find({label:'maple'}),null)
+    assert.ok(view.find({text:'Codex 導入済み / Claude Code 導入済み'}))
+    await view.press({text:'切断'})
+    assert.ok(view.find({label:'maple'}))
+    assert.ok(view.find({text:'自分へのレビュー依頼を取得'}))
+    assert.ok(!JSON.stringify(view.persisted).includes(url))
+    assert.deepEqual(view.errors,[])
+    assert.deepEqual(view.warnings,[])
+  }finally{await view.unmount()}
+})
+
+for(const state of ['Shutdown','Available'])test('dedicated PR row connects directly and stops '+state,async()=>{
+  const account={id:17,login:'demo'}
+  const data=sample()
+  data.spaces.push({owner:'team',repo:'web',display:'web-pr-7',name:'pr-seven',branch:'feature',id:87,state})
+  const calls:unknown[]=[]
+  const host=mockHost({requests:{
+    'github.check':{value:{account,scope:'present' as const,others:[],ssh:true,api:'1.10'}},
+    'github.list':{value:data},
+    'review.desktop':req=>{
+      calls.push(req.action)
+      if(req.action==='open')return {message:'開きました'}
+      return {message:'',registrations:[{name:'web-pr-7-12345678',port:40200,token:'opaque'}],items:[{label:'web-pr-7-aabbccdd',hostId:'runtime:old',projectId:'old',branch:'feature',hidden:false}]}
+    },
+    'tunnel.overview':{configured:['orca-cs-17-87'],trusted:[],routes:[],session:null,unavailable:false},
+    'review.session':req=>{
+      if(req.mode!=='read')calls.push(req)
+      if(req.mode==='shutdown')return {phase:'idle',text:''}
+      return {phase:'ready',text:'review',pr:'team/web#7',alias:'orca-cs-17-87',sessionId:'first',auth:'Codex 認証済み / Claude Code 未認証'}
+    }
+  }})
+  const view=await mount(panel,{host})
+  try{
+    await view.press({text:'GitHub から読み込む'})
+    assert.ok(view.find({text:'team/web#7'}))
+    assert.equal(view.find({text:'初回接続を確認'}),null)
+    await view.press({text:state==='Shutdown'?'再開して接続':'接続'})
+    assert.deepEqual(calls,[{mode:'start',account,url:'team/web#7',spaceId:87,resume:state==='Shutdown',confirmed:true}])
+    assert.ok(view.find({text:'Codex 認証済み / Claude Code 未認証'}))
+    await view.press({text:'ワークスペースを開く'})
+    await view.press({text:'旧接続先を整理'})
+    await view.press({text:'非表示を確認'})
+    assert.deepEqual(calls.slice(1),['open','list'])
+    await view.press({text:'キャンセル'})
+    await view.press({text:'非表示を確認'})
+    await view.press({text:'非表示にする'})
+    assert.deepEqual(calls.splice(1),['open','list','toggle'])
+    await view.press({text:'登録解除を確認'})
+    await view.press({text:'キャンセル'})
+    assert.equal(calls.length,1)
+    await view.press({text:'登録解除を確認'})
+    await view.press({text:'この登録を解除する'})
+    assert.deepEqual(calls.splice(1),['unregister'])
+    await view.press({text:'切断して停止'})
+    assert.deepEqual(calls[1],{mode:'shutdown',alias:'orca-cs-17-87',sessionId:'first'})
+    assert.equal(view.find({text:'切断'}),null)
+    assert.deepEqual(view.errors,[])
+    assert.deepEqual(view.warnings,[])
+  }finally{await view.unmount()}
+})
+
+test('external stop event refreshes only the current session and shows resume without a POST',async()=>{
+  const data=sample()
+  const space={owner:'team',repo:'web',display:'web-pr-7',name:'pr-seven',branch:'feature',id:87,state:'Available'}
+  data.spaces.push(space)
+  let connected=true
+  const actions:string[]=[]
+  const host=mockHost({requests:{
+    'github.check':{value:{account:{id:17,login:'demo'},scope:'present' as const,others:[],ssh:true,api:'1.10'}},
+    'github.list':()=>({value:data}),
+    'tunnel.overview':{configured:[],trusted:[],routes:[],session:null,unavailable:false},
+    'review.session':req=>{
+      actions.push(req.mode)
+      return connected?{phase:'ready',text:'review',pr:'team/web#7',alias:'orca-cs-17-87',sessionId:'current'}:{phase:'idle',text:''}
+    }
+  }})
+  const view=await mount(panel,{host,persisted:{plugin:{accountId:17}}})
+  try{
+    assert.ok(view.find({text:'切断して停止'}))
+    connected=false
+    space.state='Shutdown'
+    await view.post('review.closed','previous')
+    assert.ok(view.find({text:'切断して停止'}))
+    await view.post('review.closed','current')
+    assert.ok(view.find({text:'再開して接続'}))
+    assert.equal(view.find({text:'切断して停止'}),null)
+    assert.deepEqual(actions,['read','read'])
+    assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
