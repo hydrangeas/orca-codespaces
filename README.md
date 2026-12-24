@@ -20,7 +20,7 @@ node --version
 
 Enter `owner/repo` to find or create a Codespace. For fast connections, complete a standard SSH connection first. An unused relay exits after five minutes. Restore standard SSH settings before uninstalling.
 
-Enter a PR URL or `owner/repo#number` for an open, same-repository PR in a Linux x64 Codespace.
+A workspace created from a PR task fills in its PR URL when focused. Otherwise, enter a PR URL or `owner/repo#number` for an open, same-repository PR in a Linux x64 Codespace.
 
 - Trust the PR and devcontainer before connecting. Setup runs code and installs Orca Server, Codex and Claude Code as needed.
 - Use a private device. Process arguments can expose pairing codes. Port registrations persist after disconnecting.

@@ -16,6 +16,7 @@ export type DesktopInput = {sessionId:string} & ({action:'open'|'list'}|{action:
 declare module 'orca' {
   interface PluginPanelEvents { 'review.closed':string }
   interface PluginRequests {
+    'workspace.pull': { input: string, output: string | null }
     'review.desktop': { input: DesktopInput, output: {items?:Legacy[],registrations?:Registration[],message:Message} }
     'review.session': { input:SessionInput, output:SessionState }
     "github.requests": { input: Account, output: Result<{urls:string[], total:number}> }
