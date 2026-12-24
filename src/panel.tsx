@@ -1,6 +1,6 @@
 import {
   atom, derived, env, Badge, Box, Button, Callout, Collapsible, Heading, IconButton, Input,
-  List, ListItem, plugin, type PanelContext, read, Row, Select, Separator, set, Skeleton, Spinner,
+  List, ListItem, on, plugin, type PanelContext, read, Row, Select, Separator, set, Skeleton, Spinner,
   Stack, Tab, Tabs, Text, Toolbar
 } from 'orca'
 import { commandText, type CopyRequest } from './commands'
@@ -23,9 +23,8 @@ function branchLabel(branch: string) {
   return !branch || branch === ja.noBranch ? t.noBranch : branch
 }
 
-function toolLabel(status: ToolStatus) {
-  return `Codex ${t.tools[status.codex]} / Claude Code ${t.tools[status.claude]}`
-}
+const toolNames = { codex: 'Codex', claude: 'Claude Code' }
+const toolKeys = ['codex', 'claude'] as const
 
 function sameTools(a?: ToolStatus, b?: ToolStatus) {
   return a?.codex === b?.codex && a?.claude === b?.claude
@@ -37,6 +36,33 @@ const accountId = atom<number | null>('accountId', null, remember)
 const query = atom('search', '', remember)
 const reviewInput = atom('')
 const browseReviews = atom(false)
+// The PR linked to the focused workspace is a default, never a reason to connect.
+let focused = ''
+let linked = ''
+let filled = ''
+let dismissed = ''
+
+function pullName(url: string) {
+  const pr = reviewKey(url)
+  return pr ? pr.repository + '#' + pr.number : ''
+}
+
+function offerLinked() {
+  const current = read(reviewInput)
+  if (active() || (current && current !== filled)) return
+  filled = linked && pullName(linked) !== dismissed ? linked : ''
+  set(reviewInput, filled)
+}
+
+async function follow(workspaceId = '') {
+  if (workspaceId === focused) return
+  focused = workspaceId
+  const url = workspaceId ? await plugin.request('workspace.pull', workspaceId, { timeoutMs: 35000 }).catch(() => null) : null
+  if (focused !== workspaceId) return
+  linked = url ?? ''
+  dismissed = ''
+  offerLinked()
+}
 const filter = atom<Filter>('filter', 'all', remember)
 const page = atom('page', 0, remember)
 const selected = atom<number | null>('selected', null, remember)
@@ -337,6 +363,7 @@ export function setup(ctx: PanelContext) {
   // Versions through 0.1.12 saved the PR in the Codespace filter.
   if(reviewKey(read(query)))set(query,'')
   set(reviewInput,'')
+  focused = linked = filled = dismissed = ''
   const cached = read(preview)
   const age = cached ? Date.now() - cached.saved : -1
   let reuseUntil = 0
@@ -353,11 +380,12 @@ export function setup(ctx: PanelContext) {
     const live=read(session)
     if((live.phase==='ready'||live.phase==='error')&&live.sessionId===id)void sessionRequest({mode:'read'})
   })
+  const workspace = on('workspace.changed', ({ context }) => void follow(context?.workspaceId))
   const timer = setInterval(() => {
     if(active() && read(session).phase!=='unknown' && Date.now()>=pollAt && (read(session).phase==='busy'||read(ctx.visible)))void sessionRequest({mode:'read'})
     if(read(session).phase!=='busy')void checkStatus(ctx)
   },1000)
-  return () => { closed.dispose(); clearInterval(timer); sequence++; generation++; copyGeneration++ }
+  return () => { closed.dispose(); workspace.dispose(); focused = ''; clearInterval(timer); sequence++; generation++; copyGeneration++ }
 }
 
 async function copy(request: CopyRequest) {
@@ -368,7 +396,9 @@ async function copy(request: CopyRequest) {
 }
 
 function command(request: CopyRequest) {
-  const commandLabel = t.commands[request.action]
+  const commandLabel = request.action === 'codex' || request.action === 'claude'
+    ? { label: toolNames[request.action], copy: toolNames[request.action] + ': ' + t.commands.refresh.copy }
+    : t.commands[request.action]
   const state = read(copied)
   const done = state === request.action
   return <Stack gap="none">
@@ -455,7 +485,7 @@ function relayControls(alias: string, expanded: boolean) {
   const label = expanded ? t.restore : t.stop
   const finish = () => {
     if (session?.active) {
-      confirm(alias, label, expanded ? t.restoreWarning : t.stopRelayWarning, () => manage(alias, request))
+      confirm(alias, label, t.relayWarning, () => manage(alias, request))
     } else {
       return action(alias, expanded ? t.restoring : t.stoppingRelay, () =>
         manage(alias, session ? { ...request, onlyIdle: true } : request))
@@ -558,7 +588,6 @@ function actions(space: SpaceRow, info: Diagnostic) {
       {configured && !register && command({ action: 'alias', alias })}
       {configured && !register && !fixed && command({ action: 'include', alias })}
       {configured && command({ action: 'inspect', alias })}
-      {configured && state === 'Available' && <Text size="xs" muted>{t.standardTask}</Text>}
       {!read(consent) && relayControls(alias, true)}
     </Stack>}
   </Box>
@@ -588,7 +617,7 @@ function isReviewRow(item: Item, reviews: Reviews) {
 
 type LayoutState = {
   term: string, mode: Filter, page: number, inline: string, account: Diagnostic['account'],
-  disabled: boolean, blocked: boolean, connected: boolean, pinned?: Item, requests?: string[]
+  disabled: boolean, blocked: boolean, connected: boolean, ready: boolean, pinned?: Item, requests?: string[]
 }
 
 // Bound the native view tree, not the search, PR matching or status totals.
@@ -596,10 +625,8 @@ const pageSize = 40
 function groupRows(items: Item[], reviews: Reviews, totals: ReturnType<typeof counts>, state: LayoutState) {
   const { term, mode, disabled } = state
   const owners = groups(items, term, mode)
-  const pinned = state.pinned && owners.get(state.pinned.owner)?.includes(state.pinned)
   let count = 0
   for (const spaces of owners.values()) count += spaces.length
-  if (pinned) count--
   const pages = Math.ceil(count / pageSize)
   const index = Math.max(0, Math.min(state.page, pages - 1))
   const start = index * pageSize
@@ -612,12 +639,12 @@ function groupRows(items: Item[], reviews: Reviews, totals: ReturnType<typeof co
   }
   let canConnect = false
   let offset = 0
+  let shown = 0
   for (const [owner, spaces] of owners) {
     if (offset >= start + pageSize) break
     let showOwner = owners.size > 1 || owner !== state.account.login
     for (const space of spaces) {
       if (offset >= start + pageSize) break
-      if (space === state.pinned) continue
       offset++
       if (offset <= start) continue
       if (showOwner) {
@@ -626,6 +653,12 @@ function groupRows(items: Item[], reviews: Reviews, totals: ReturnType<typeof co
           <Box grow><Separator /></Box>
         </Box>)
         showOwner = false
+      }
+      shown++
+      // The card above owns this environment's controls. Keep its row so the list matches the total.
+      if (space === state.pinned) {
+        entries.push(connectedRow(space, state.ready))
+        continue
       }
       positions.set(space, entries.length)
       if (space.ref && isReviewRow(space, reviews)) {
@@ -642,7 +675,7 @@ function groupRows(items: Item[], reviews: Reviews, totals: ReturnType<typeof co
   const pager = pages > 1 && <Row gap="xs" justify="between">
     <Button size="xs" variant="ghost" disabled={disabled || !index}
       onPress={() => { clearAction(); set(page, index - 1) }}>{t.previous}</Button>
-    <Text size="xs" muted>{start + 1}–{start + positions.size} / {count}</Text>
+    <Text size="xs" muted>{start + 1}–{start + shown} / {count}</Text>
     <Button size="xs" variant="ghost" disabled={disabled || index + 1 === pages}
       onPress={() => { clearAction(); set(page, index + 1) }}>{t.next}</Button>
   </Row>
@@ -652,7 +685,7 @@ function groupRows(items: Item[], reviews: Reviews, totals: ReturnType<typeof co
   </Tabs>
   // Only the idle list can be reused in full. Keep session controls live.
   type Content = ReturnType<typeof reviewInbox>
-  return { positions, entries, tabs, pager, pinned, state, canConnect, idle: null as { inbox: Content, content: Content } | null }
+  return { positions, entries, tabs, pager, state, canConnect, idle: null as { inbox: Content, content: Content } | null }
 }
 
 // A ListItem gives the whole row one hit target. Long unbroken GitHub names
@@ -753,7 +786,7 @@ function reviewInbox(info: Diagnostic, reviews: Reviews, disabled: boolean) {
           value={url} disabled={!!read(pending)} onChange={v => { clearAction(); set(reviewInput, v) }} />
       </Box>
       {url ? <IconButton size="sm" icon="close" label={t.clearPr} disabled={!!read(pending)}
-        onPress={() => { clearAction(); set(reviewInput, '') }} /> :
+        onPress={() => { clearAction(); dismissed = pullName(linked); set(reviewInput, '') }} /> :
         results ? <Toolbar label={t.requests} gap="xs">
           <IconButton size="sm" icon="refresh" label={t.refreshRequests} disabled={disabled} onPress={load} />
           <IconButton size="sm" icon="close" label={t.closeRequests} disabled={!!read(pending)} onPress={() => set(inbox, null)} />
@@ -762,6 +795,7 @@ function reviewInbox(info: Diagnostic, reviews: Reviews, disabled: boolean) {
           onPress={load}>{t.fetchRequests}</Button>}
     </Box>
     {!!url && !pr && <Text size="xs" muted>{t.prHint}</Text>}
+    {pr && url === filled && !active() && reviews.get(pullName(url)) !== null && <Text size="xs" muted>{t.linkedPr}</Text>}
     {pr && reviewPanel(info, url, reviews, pr, false)}
     {feedback('inbox')}
     {results && <Stack gap="xs">
@@ -813,6 +847,8 @@ async function sessionRequest(input:import('./protocol').SessionInput) {
        previous.selecting!==state.selecting || previous.ending!==state.ending || previous.warning!==state.warning ||
        previous.sessionId!==state.sessionId || !sameTools(previous.auth,state.auth) || !sameTools(previous.agents,state.agents) ||
        previous.pr!==state.pr || previous.sha!==state.sha)set(session,state)
+    if(state.phase==='ready')dismissed=(state.pr??'').toLowerCase()
+    if(state.phase==='idle'&&['busy','ready','unknown'].includes(previous.phase))offerLinked()
     if((['busy','unknown'].includes(previous.phase) && state.phase!=='busy') ||
        (previous.phase==='ready' && !active()))void refresh()
   } catch {
@@ -910,10 +946,8 @@ function connectionStatus(item?: Item) {
   }
   const tools = read(toolsState)
   const view = tools.id === sessionId ? tools : undefined
-  const authenticated = auth?.codex === 'in' && auth.claude === 'in'
-  const installed = agents?.codex === 'existing' && agents.claude === 'existing'
-  const needsLogin = auth?.codex === 'out' || auth?.claude === 'out'
-  const complete = installed && authenticated
+  const failedTools = toolKeys.filter(key => agents && !['existing', 'installed', 'unknown'].includes(agents[key]))
+  const logins = toolKeys.filter(key => auth?.[key] === 'out')
   return <Box key="connected" padding="md" gap="sm" radius="lg" background="muted">
     <Stack gap="xs">
       <Row align="center" justify="between" gap="xs" wrap>
@@ -933,22 +967,20 @@ function connectionStatus(item?: Item) {
       {view?.busy && <Spinner label={t.checkingTarget} />}
       {!view?.items && view?.message && view.message !== warning && <Text size="xs">{view.message}</Text>}
     </Stack>}
-    {!complete && <Stack gap="xs">
-      {agents && (!installed || !auth) && <Text size="xs">{toolLabel(agents)}</Text>}
-      {auth && <Text size="xs" tone={authenticated ? 'neutral' : 'warning'}>{toolLabel(auth)}</Text>}
-      {needsLogin && <Text size="xs">{t.signIn}</Text>}
-      {auth?.codex === 'out' && <Text size="xs">codex login --device-auth</Text>}
-      {auth?.claude === 'out' && <Text size="xs">claude auth login</Text>}
+    {(failedTools.length > 0 || logins.length > 0) && <Stack gap="xs">
+      {failedTools.map(key => agents && <Text key={key} size="xs" tone="warning">{toolNames[key] + ': ' + t.tools[agents[key]]}</Text>)}
+      {logins.length > 0 && <Text size="xs">{t.signIn}</Text>}
+      {logins.map(key => <Box key={'login-' + key}>{command({ action: key })}</Box>)}
     </Stack>}
-    <Collapsible title={t.connectionDetails} defaultOpen={needsLogin}
-      onChange={open => { if (!open && view?.items) set(toolsState, { id: '' }) }}
-      description={complete ? t.toolsReady : undefined}>
+    <Collapsible title={t.connectionDetails}
+      onChange={open => { if (!open && view?.items) set(toolsState, { id: '' }) }}>
       <Stack gap="sm">
         {!view?.items && <Stack gap="xs">
           <Text size="xs">{t.destination(text)}</Text>
           {item && <Text size="xs" muted>{item.name} · {branchLabel(item.branch)}</Text>}
-          {installed && auth && <Text size="xs">{toolLabel(agents)}</Text>}
-          {complete && <Text size="xs">{toolLabel(auth)}</Text>}
+          {(agents || auth) && toolKeys.map(key => <Text key={key} size="xs">
+            {toolNames[key] + ': ' + [agents && t.tools[agents[key]], auth && auth[key] !== 'unknown' && t.tools[auth[key]]].filter(Boolean).join(' · ')}
+          </Text>)}
         </Stack>}
         {sessionId && cleanup(sessionId)}
       </Stack>
@@ -996,6 +1028,13 @@ function reviewPanel(info: Diagnostic, url: string, reviews: Reviews, pr: NonNul
   </Box>
 }
 
+function connectedRow(item: Item, ready: boolean) {
+  return <Box key={item.id} gap="xs" paddingY="xs">
+    <Text weight="semibold">{item.ref ?? (item.display || item.name)}</Text>
+    <Text size="xs" tone={ready ? 'success' : 'neutral'} truncate>{ready ? t.connected : stateLabel(item.state)} · {branchLabel(item.branch)}</Text>
+  </Box>
+}
+
 // Each row keeps one variant. A changed duplicate count must invalidate its action.
 const renderedReviews = new WeakMap<Item, {
   duplicate: boolean, enabled: boolean, blocked: boolean, account: Diagnostic['account'],
@@ -1037,14 +1076,15 @@ function createLayout(items: Item[], reviews: Reviews, totals: ReturnType<typeof
     const disabled = !!read(pending)
     const blocked = read(busy) || read(stale) || !!read(switching) || !!read(consent)
     const connected = active()
+    const ready = read(session).phase === 'ready'
     const currentPage = read(page)
     const cached = layouts.get(blocked)
     const state = cached?.state
     if (cached && state && state.term === term && state.mode === mode && state.page === currentPage && state.inline === inline &&
-        state.disabled === disabled && state.connected === connected && state.pinned === pinned && state.requests === requests &&
+        state.disabled === disabled && state.connected === connected && state.ready === ready && state.pinned === pinned && state.requests === requests &&
         state.account.id === account.id && state.account.login === account.login) return cached
     const layout = groupRows(items, reviews, totals, {
-      term, mode, page: currentPage, inline, account, disabled, blocked, connected, pinned, requests
+      term, mode, page: currentPage, inline, account, disabled, blocked, connected, ready, pinned, requests
     })
     layouts.set(blocked, layout)
     return layout
@@ -1105,7 +1145,7 @@ function list({ items, totals, layout, aliases, reviews, requests }: ViewIndex, 
     {visible.pager}
     {visible.canConnect && (!ref || reviews.get(ref) === null) && !urls?.length && <Text size="xs" muted>{t.risk}</Text>}
     {entries.length ? <Stack gap="xs">{entries}</Stack>
-      : repositoryKey(term) || visible.pinned ? null
+      : repositoryKey(term) ? null
       : <Box paddingY="lg" align="center" gap="sm">
           <Text size="sm" weight="medium">{totals.all ? t.noMatches : t.noSpaces}</Text>
           {totals.all > 0 && (term || mode !== 'all')
@@ -1163,8 +1203,7 @@ function accountSettings(info: Diagnostic | null) {
       [{ value: '0', label: t.off }, { value: '30', label: t.every30 },
         { value: '60', label: t.every60 }, { value: '300', label: t.every300 }],
       value => { set(interval, value); lastCheck = Date.now(); nextCheck = 0 })}
-    <Text size="xs" muted>{read(interval) === '0' ? t.manualRefresh
-      : t.intervalHelp}</Text>
+    {read(interval) === '0' && <Text size="xs" muted>{t.manualRefresh}</Text>}
     {info && !info.others?.length && <Text size="xs">GitHub CLI · @{info.account.login}</Text>}
     {!!info?.others?.length && setting('GitHub CLI', other || info.account.login,
       [info.account, ...info.others].map(o => ({ label: '@' + o.login, value: o.login })),
@@ -1205,7 +1244,6 @@ export default function CodespacesPanel() {
       </Toolbar>
     </Box> : <Stack gap="sm">
       <Heading level={1}>GitHub Codespaces</Heading>
-      <Text size="sm">{t.description}</Text>
       <Text size="sm" muted>{t.intro}</Text>
       <Button variant="solid" icon="cloud" tone="accent" disabled={read(busy)} onPress={() => refresh()}>{t.fetch}</Button>
     </Stack>}

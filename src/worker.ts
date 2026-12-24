@@ -1,5 +1,6 @@
 import { msg } from './messages.ts'
-import { probeCli } from './orca-cli.mjs'
+import { cliCall, probeCli } from './orca-cli.mjs'
+import { linkedPull } from './linked.mjs'
 import { sessions } from './session.mjs'
 import { reviewHandler, requestedReviews } from "./review"
 import { provisionHandler } from './provision'
@@ -19,6 +20,7 @@ export default function activate(api: OrcaWorkerApi): void {
   })
   const review = guard(reviewHandler())
   const flow = sessions(review,{host:api.host,changed:(id:string)=>api.panels.post('review.closed',id)})
+  api.panels.handle('workspace.pull', (id, { signal }) => linkedPull(api.host, cliCall, id, signal))
   api.panels.handle('review.desktop', input=>flow.desktop(input))
   api.panels.handle('review.session', async input => {
     if (input.mode === 'read') return input.probe && flow.read().phase==='idle' ? probeCli() : flow.poll()

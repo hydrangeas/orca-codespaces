@@ -1,6 +1,7 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 import { sample } from './list'
+import { ja } from './ui'
 
 for (const reuse of ['','Shutdown','Available']) test('PR single action, reuse=' + reuse, async () => {
   const account = { id: 17, login: 'demo' }
@@ -30,7 +31,10 @@ for (const reuse of ['','Shutdown','Available']) test('PR single action, reuse='
     assert.equal(calls.length,0)
     await view.press({text:reuse==='Available'?'接続':reuse?'再開して接続':'作成して接続'})
     assert.deepEqual(calls,['start'])
-    assert.ok(view.find({text:'Codex 今回導入 / Claude Code 導入済み'}))
+    assert.equal(view.find({text:'ターミナルでログイン'}),null)
+    await view.toggle({label:'接続の詳細'})
+    assert.ok(view.find({text:'Codex: 導入済み'}))
+    if(reuse)assert.ok(view.find({text:'接続中 · feature'}))
     assert.ok(view.find({label:'maple'}))
     assert.ok(view.find({text:'接続中 · 01234567'}))
     assert.ok(view.find({text:'自分へのレビュー依頼を取得'}))
@@ -94,8 +98,9 @@ test('old PR search clears on startup, active row and agents restore by account 
     assert.equal(view.valueOf({label:'検索'}),'')
     assert.equal(view.valueOf({label:'PR の URL'}),'')
     assert.ok(view.find({label:'cedar'}))
+    // The connected environment stays in the list, without a second set of controls.
+    assert.ok(view.find({text:'接続中 · fix/session'}))
     assert.equal(view.find({label:'maple'}),null)
-    assert.ok(view.find({text:'Codex 導入済み / Claude Code 導入済み'}))
     await view.press({text:'切断'})
     assert.ok(view.find({label:'maple'}))
     assert.ok(view.find({text:'自分へのレビュー依頼を取得'}))
@@ -110,9 +115,11 @@ for(const state of ['Shutdown','Available'])test('dedicated PR row connects dire
   const data=sample()
   data.spaces.push({owner:'team',repo:'web',display:'web-pr-7',name:'pr-seven',branch:'feature',id:87,state})
   const calls:unknown[]=[]
+  const copied:string[]=[]
   const host=mockHost({requests:{
     'github.check':{value:{account,scope:'present' as const,others:[],ssh:true,api:'1.10'}},
     'github.list':{value:data},
+    'command.copy':req=>{copied.push(req.action);return true},
     'review.desktop':req=>{
       calls.push(req.action)
       if(req.action==='open')return {message:{en:'Opened',ja:'開きました'}}
@@ -132,7 +139,15 @@ for(const state of ['Shutdown','Available'])test('dedicated PR row connects dire
     assert.equal(view.find({text:'初回接続を確認'}),null)
     await view.press({text:state==='Shutdown'?'再開して接続':'接続'})
     assert.deepEqual(calls,[{mode:'start',account,url:'team/web#7',spaceId:87,resume:state==='Shutdown',confirmed:true}])
-    assert.ok(view.find({text:'Codex 認証済み / Claude Code 未認証'}))
+    assert.ok(view.find({text:'ターミナルでログイン'}))
+    assert.ok(view.find({text:'claude auth login'}))
+    assert.equal(view.find({text:'codex login --device-auth'}),null)
+    await view.press({label:'Claude Code: 認証コマンドをコピー'})
+    assert.deepEqual(copied,['claude'])
+    assert.equal(view.find({text:'旧接続先を整理'}),null)
+    await view.toggle({label:'接続の詳細'})
+    assert.ok(view.find({text:'Codex: ログイン済み'}))
+    assert.ok(view.find({text:'Claude Code: 未ログイン'}))
     await view.press({text:'ワークスペースを開く'})
     await view.press({text:'旧接続先を整理'})
     await view.press({text:'非表示を確認'})
@@ -182,5 +197,75 @@ test('external stop event refreshes only the current session and shows resume wi
     assert.equal(view.find({text:'切断して停止'}),null)
     assert.deepEqual(actions,['read','read'])
     assert.deepEqual(view.errors,[])
+  }finally{await view.unmount()}
+})
+
+test('the only Codespace stays in every matching tab while connected',async()=>{
+  const space={owner:'team',repo:'web',display:'web-pr-7',name:'pr-seven',branch:'feature',id:87,state:'Available'}
+  const host=mockHost({requests:{
+    'github.check':{value:{account:{id:17,login:'demo'},scope:'present' as const,others:[],ssh:true,api:'1.10'}},
+    'github.list':{value:{now:sample().now,spaces:[space]}},
+    'tunnel.overview':{configured:[],trusted:[],routes:[],session:null,unavailable:false},
+    'review.session':{phase:'ready',text:'web-pr-7',pr:'team/web#7',alias:'orca-cs-17-87',sessionId:'current'}
+  }})
+  const view=await mount(panel,{locale:'ja-JP',host,persisted:{plugin:{accountId:17}}})
+  try{
+    assert.ok(view.find({text:'接続中 · feature'}))
+    await view.select({type:'Tabs'},'running')
+    assert.ok(view.find({text:'接続中 · feature'}))
+    await view.select({type:'Tabs'},'attention')
+    assert.equal(view.find({text:'接続中 · feature'}),null)
+    assert.ok(view.find({text:'条件に一致する環境はありません。'}))
+    assert.deepEqual(view.errors,[])
+    assert.deepEqual(view.warnings,[])
+  }finally{await view.unmount()}
+})
+
+test('the focused workspace supplies its PR URL without connecting or replacing input',async()=>{
+  const urls:Record<string,string|null>={a:'https://github.com/team/web/pull/2',b:'https://github.com/team/web/pull/3',c:null}
+  const modes:string[]=[]
+  let ready=false
+  const host=mockHost({requests:{
+    'github.check':{value:{account:{id:17,login:'demo'},scope:'present' as const,others:[],ssh:true,api:'1.10'}},
+    'github.list':{value:sample()},
+    'tunnel.overview':{configured:[],trusted:[],routes:[],session:null,unavailable:false},
+    'workspace.pull':id=>urls[id]??null,
+    'review.session':req=>{
+      modes.push(req.mode)
+      if(req.mode==='start')ready=true
+      if(req.mode==='stop')ready=false
+      return ready?{phase:'ready',text:'web-pr-3',pr:'team/web#3',sessionId:'current'}:{phase:'idle',text:''}
+    }
+  }})
+  const view=await mount(panel,{locale:'ja-JP',host,persisted:{plugin:{accountId:17}}})
+  const focus=(workspaceId:string)=>view.emit('workspace.changed',{context:{workspaceId,branch:'x',displayName:'x',terminals:[]}})
+  const value=()=>view.valueOf({label:'PR の URL'})
+  try{
+    await focus('a')
+    assert.equal(value(),urls.a)
+    assert.ok(view.find({text:ja.linkedPr}))
+    assert.ok(view.find({text:'作成して接続'}))
+    await focus('c')
+    assert.equal(value(),'')
+    await focus('a')
+    await view.press({label:'PR 入力をクリア'})
+    await focus('a')
+    assert.equal(value(),'')
+    await view.type({label:'PR の URL'},'team/api#9')
+    await focus('b')
+    assert.equal(value(),'team/api#9')
+    await view.press({label:'PR 入力をクリア'})
+    await focus('c')
+    await focus('b')
+    assert.equal(value(),urls.b)
+    assert.ok(!modes.includes('start'))
+    await view.press({text:'作成して接続'})
+    await focus('a')
+    await view.press({text:'切断'})
+    assert.equal(value(),urls.a)
+    assert.equal(modes.filter(m=>m==='start').length,1)
+    assert.ok(!JSON.stringify(view.persisted).includes('github.com/team'))
+    assert.deepEqual(view.errors,[])
+    assert.deepEqual(view.refusals,[])
   }finally{await view.unmount()}
 })
