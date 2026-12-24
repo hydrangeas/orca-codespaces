@@ -1,11 +1,10 @@
 import { msg, prefixed, checkingTool, combine, preflightError, sessionError } from './messages.ts'
 import {unregister} from './unregister.mjs'
-import {openWorkspace,inspectLegacy,changeVisibility} from './desktop.mjs'
+import {validId,openWorkspace,inspectLegacy,changeVisibility} from './desktop.mjs'
 import {reviewKey} from './list.ts'
 import {writeFile,readFile} from 'node:fs/promises'
 import {cliCall} from './orca-cli.mjs'
 import {join,dirname} from 'node:path'
-import {deflateSync} from 'node:zlib'
 import {spawn} from 'node:child_process'
 import {createServer} from 'node:net'
 import {randomUUID} from 'node:crypto'
@@ -67,7 +66,9 @@ export function savedRegistration(list,label){
   const [entry]=found
   const port=Number(/^ws:\/\/127\.0\.0\.1:(\d+)$/.exec(entry.endpoints?.[0]?.endpoint)?.[1])
   if(found.length!==1||entry.endpoints?.length!==1||!port||port<1024||port>65535||
-     !/^[a-z0-9-]{8,80}$/i.test(entry.id))throw Error('registration')
+     typeof entry.id!=='string'||!/^[a-z0-9-]{8,80}$/i.test(entry.id)||
+     list.some(e=>e!==entry&&(e.id===entry.id||e.endpoints?.some(r=>r.endpoint===entry.endpoints[0].endpoint))))
+    throw Error('registration')
   return {id:entry.id,port}
 }
 
@@ -94,20 +95,24 @@ export async function pinHost(gh,paths,target){
   catch(e){if(e.code!=='EEXIST'||await readFile(file,'utf8')!==line)throw Error('changed host key')}
 }
 
-export function transportArgs(config,alias,root,space,pr,port){
+export function transportArgs(config,alias,root,space,pr,port,reuse=false){
   const lines=config.split('\n')
   const proxy=lines[4].trim().slice('ProxyCommand '.length)
   const key=lines[2].trim().slice('IdentityFile '.length).replaceAll('"','')
   const user=lines[1].trim().slice(5)
-  if (!/^\/workspaces\/[\w.-]+$/.test(root)||!/^orca-cs-\d+-\d+$/.test(alias)||
-      !/^[\w-]+$/.test(space)||!/^[0-9a-f]{40}$/.test(pr.sha)||!/^[-\w]+\/[\w.-]+$/.test(pr.repository)) throw Error('invalid')
-  const script=deflateSync(bootstrap).toString('base64')
+  if (!/^\/workspaces\/(?!\.{1,2}$)[\w.-]+$/.test(root)||!/^orca-cs-\d+-\d+$/.test(alias)||
+      !/^[\w-]+$/.test(space)||!/^[0-9a-f]{40}$/.test(pr.sha)||!/^[-\w]+\/[\w.-]+$/.test(pr.repository)||
+      root.toLowerCase()!=='/workspaces/'+pr.repository.split('/')[1].toLowerCase()||
+      !Number.isInteger(port)||port<1024||port>65535)throw Error('invalid')
+  // Send readable source over SSH stdin. Keep the command within Windows limits
+  // and leave the same channel open for verification and cancellation.
+  const runner='/bin/bash --noprofile --norc -c \'IFS= read -r -d "" script && exec python3 -I -u -c "$script" "$@"\' orca'
   return ['-F','none','-T','-o','BatchMode=yes','-o','ExitOnForwardFailure=yes','-o','ConnectTimeout=30',
     '-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-o','IdentitiesOnly=yes','-i',key,
-    '-o','GlobalKnownHostsFile=none','-o','UpdateHostKeys=no',
+    '-o','GlobalKnownHostsFile=none','-o','UpdateHostKeys=no','-o','ForwardAgent=no','-o','ForwardX11=no',
     '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=~/.ssh/'+alias+'.review_known_hosts',
     '-o','ProxyCommand='+proxy,'-L','127.0.0.1:'+port+':127.0.0.1:'+port,'--',user+'@'+alias,
-    "python3 -I -u -c 'import base64,zlib;exec(zlib.decompress(base64.b64decode(\""+script+"\")))' "+[root,space,pr.sha,pr.repository,port].join(' ')]
+    [runner,root,space,pr.sha,pr.repository,reuse?'reuse':'pair',port].join(' ')]
 }
 
 // Keep at most one partial JSON record. Pulling from stdout on demand also
@@ -137,6 +142,7 @@ async function* records(child){
 export function channel(ssh,args,onExit){
   const child=spawn(ssh,args,{env:cliEnv(),windowsHide:true,stdio:['pipe','pipe','ignore']})
   child.stdin.on('error',()=>{})
+  child.stdin.write(bootstrap+'\0')
   const it=records(child)
   const ping=setInterval(()=>child.stdin.write('ping\n'),20000)
   const closed=new Promise(resolve=>{
@@ -145,9 +151,10 @@ export function channel(ssh,args,onExit){
   })
   return {
     async read(check=false){
-      if(typeof check==='string'&&/^focus [0-9a-f-]{36}$/.test(check))child.stdin.write(check+'\n')
-      else if(check==='auth')child.stdin.write('auth\n')
-      else if(check)child.stdin.write('check\n')
+      if(check==='auth')child.stdin.write('auth\n')
+      else if(check==='unlink')child.stdin.write('unlink\n')
+      else if(check===true)child.stdin.write('check\n')
+      else if(check!==false)throw Error('unsupported request')
       let timer
       try{
         const line=await Promise.race([it.next(),new Promise((_,reject)=>{
@@ -177,15 +184,19 @@ export async function register(call,code,label,root,check,remember,display=label
   // Check the existing remote over Orca's authenticated transport before reuse.
   const repos=saved?(await remote('repo','list')).repos:[]
   if(!repos.some(r=>r.path===root))await remote('repo','add','--path',root)
-  const {worktrees}=await remote('worktree','ps')
-  const row=worktrees.find(w=>w.worktreeId===w.repoId+'::'+root)
-  if(!row)throw Error('workspace')
+  const {worktrees,truncated,totalCount}=await remote('worktree','ps')
+  const rows=worktrees.filter(w=>w.path===root)
+  const [row]=rows
+  if(truncated||totalCount>worktrees.length||rows.length!==1||!validId(row.repoId)||
+    row.hostId!=='local'||row.worktreeId!==row.repoId+'::'+root||
+    row.identity?.executionHostId!=='local'||!validId(row.identity.instanceId)||
+    row.identity.key!=='wt2:local:'+row.identity.instanceId)throw Error('workspace')
   const wt=['--worktree',row.worktreeId]
   await remote('worktree','set',...wt,'--display-name',display)
   await check()
   const result=await remote('worktree','activate',...wt)
   if(result.activated!==true||result.worktreeId!==row.worktreeId)throw Error('activation')
-  rememberIdentity(row.identity?.instanceId)
+  rememberIdentity(row.identity.instanceId)
   return row.repoId
 }
 
@@ -301,7 +312,7 @@ export function sessions(review, deps={}){
       const port=await freePort(saved?.port).catch(()=>fail(msg.portBusy))
       if(!await matches(gh,account)||!same(await inspectPull(gh,url)))throw Error()
       step(msg.preparingServer)
-      job.link=(deps.channel||channel)(client.paths.ssh,transportArgs(config,hostAlias(full),root,name,pr,port),()=>{
+      job.link=(deps.channel||channel)(client.paths.ssh,transportArgs(config,hostAlias(full),root,name,pr,port,!!saved),()=>{
         if(job.state.phase==='ready'){
           job.lost=true
           void close(job,msg.disconnected).then(()=>{
@@ -321,9 +332,16 @@ export function sessions(review, deps={}){
         data=await job.link.read()
       }
       if(data.failed)fail(remoteFailure(data.failed))
-      const code=validateOffer(data,port,root)
+      if(saved&&(data.projectRoot!==root||data.pairingCode!==null))throw Error('reuse')
+      const code=saved?null:validateOffer(data,port,root)
       step(msg.pairing)
-
+      // Provisioning may have taken minutes. Do not reuse a changed registration.
+      if(saved){
+        const latest=await job.call('environment','list')
+        let fresh
+        try{fresh=savedRegistration(latest.environments,label)}catch{fail(msg.unknownRegistration)}
+        if(fresh?.id!==saved.id||fresh.port!==port)fail(msg.unknownRegistration)
+      }
       job.repoId=await register((...args)=>{
         signal.throwIfAborted()
         return job.call(...args)
@@ -345,6 +363,7 @@ export function sessions(review, deps={}){
       job.keep=true
       job.nextAuth=Date.now()+30000
       job.state={phase:'ready',auth:authStatus(data.auth),text:label,sha:sha.slice(0,8),agents:agentStatus(data.agents)}
+      if(Array.isArray(data.links))job.state.links=['codex','claude'].filter(tool=>data.links.includes(tool))
       if(deps.host){
         const live=()=>current===job&&job.state.phase==='ready'
         const warning=await selectDesktop(deps.host,job,live,true)
@@ -365,6 +384,18 @@ export function sessions(review, deps={}){
       if(!live()||job.editing)return {message:error}
       job.editing=true
       try{
+        if(input.action==='unlink'){
+          const links=job.state.links
+          if(input.confirmed!==true||!links?.length||job.checking||job.focusing)return {message:msg.linksUnchanged}
+          const result=await job.link.read('unlink').catch(()=>null)
+          if(!live())return {message:error}
+          job.state.links=[]
+          for(const tool of links){
+            job.state.agents[tool]='unknown'
+            job.state.auth[tool]='unknown'
+          }
+          return {message:result?.removed===true?msg.linksRemoved:msg.linksUnchanged}
+        }
         if(input.action==='unregister'){
           const result=await unregister(job,input.token,live)
           return live()?{...result,items:[]}: {message:error}
@@ -384,7 +415,7 @@ export function sessions(review, deps={}){
     },
     async poll(){
       const job=current
-      if(job?.state.phase==='ready'&&!job.focusing&&!job.checking&&Date.now()>=job.nextAuth){
+      if(job?.state.phase==='ready'&&!job.focusing&&!job.editing&&!job.checking&&Date.now()>=job.nextAuth){
         job.checking=true
         await job.link.read('auth').then(data=>{
           if(job.state.phase==='ready')job.state.auth=authStatus(data.auth)
@@ -420,6 +451,12 @@ export function sessions(review, deps={}){
       if(input.spaceId)job.alias=hostAlias({account:input.account,id:input.spaceId})
       job.task=run(job,client,input)
       return read()
+    },
+    async dispose(){
+      const job=current
+      await this.stop()
+      await job?.task
+      await job?.closing
     },
     async stop(){
       const job=current

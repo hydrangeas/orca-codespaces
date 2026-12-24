@@ -59,5 +59,6 @@ test('a matching acknowledgement and status leave the relay running', async () =
   commit()
   child.stdout.write(generation + '\n')
   assert.deepEqual(await result, { alias, generation, active: 0 })
+  assert.ok(child.stdin.writable)
   assert.deepEqual(stops, [])
 })

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { execPath, ppid, versions } from 'node:process'
+import { execPath, pid, versions } from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { cliEnv, locate, runFile } from './windows.mjs'
@@ -204,11 +204,22 @@ export async function stop(generation, signal, onlyIdle = false) {
   throw new Error('timeout')
 }
 
-// Detach only the confirmed session. Closing stdin before commit aborts the manager.
+// A worker owns only the managers it started. Keep their pipes open for the
+// worker's lifetime so even an ungraceful exit is observable without a PID file.
+const managers = new Map()
+export async function closeRelays() {
+  for (const child of managers.keys()) child.stdin.end()
+  await Promise.all(managers.values())
+}
+
 export async function launch(paths, alias, name, login, signal) {
   signal.throwIfAborted()
-  const child = spawn(runtime(), [relay, 'serve', alias, name, login, paths.gh, paths.ssh, String(ppid)],
-    { ...options, detached: true, stdio: ['pipe', 'pipe', 'ignore'] })
+  const child = spawn(runtime(), [relay, 'serve', alias, name, login, paths.gh, paths.ssh, String(pid)],
+    { ...options, stdio: ['pipe', 'pipe', 'ignore'] })
+  managers.set(child, new Promise(resolve => child.once('close', () => {
+    managers.delete(child)
+    resolve()
+  })))
   return confirmLaunch(child, alias, signal)
 }
 
@@ -232,7 +243,7 @@ export async function confirmLaunch(child, alias, signal, relay = { inspect, sto
         if (!generation && ready) {
           // Record the ID before writing, even if the acknowledgement never arrives.
           generation = ready[1]
-          child.stdin.end('commit\n')
+          child.stdin.write('commit\n')
         } else if (generation && line === generation) {
           resolve()
         } else {
@@ -244,14 +255,14 @@ export async function confirmLaunch(child, alias, signal, relay = { inspect, sto
       clearTimeout(timer)
       signal.removeEventListener('abort', fail)
       lines.close()
-      child.stdin.destroy()
       child.stdout.destroy()
-      child.unref()
     })
     const state = await relay.inspect(signal)
+    signal.throwIfAborted()
     if (!state || state.generation !== generation || state.alias !== alias) throw new Error('changed')
     return state
   } catch (error) {
+    child.stdin.destroy()
     // The original signal may already be aborted. Never interrupt a new connection.
     if (generation) await relay.stop(generation, new AbortController().signal, true).catch(() => {})
     throw error

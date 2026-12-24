@@ -7,12 +7,12 @@ export type SessionInput = { mode:'read'|'stop', probe?:boolean } | {mode:'shutd
 export type ToolStatus = Record<'codex' | 'claude', keyof typeof import('./ui').en.tools>
 export type SessionState<T = Message> = {
   phase: string, text: string | T, sessionId?: string, selecting?: boolean, ending?: boolean,
-  warning?: T, auth?: ToolStatus, agents?: ToolStatus, alias?: string, pr?: string, sha?: string
+  warning?: T, auth?: ToolStatus, agents?: ToolStatus, links?: ('codex'|'claude')[], alias?: string, pr?: string, sha?: string
 }
 
 export type Registration = {token:string,name:string,port:number}
 export type Legacy = {hostId:string,projectId:string,label:string,branch:string,hidden:boolean}
-export type DesktopInput = {sessionId:string} & ({action:'open'|'list'}|{action:'unregister',token:string}|{action:'toggle',item:Legacy})
+export type DesktopInput = {sessionId:string} & ({action:'open'|'list'}|{action:'unlink',confirmed:true}|{action:'unregister',token:string}|{action:'toggle',item:Legacy})
 declare module 'orca' {
   interface PluginPanelEvents { 'review.closed':string }
   interface PluginRequests {

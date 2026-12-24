@@ -37,6 +37,19 @@ assert setup_agent('claude')=='installed'
 original=(bin/'claude').readlink()
 assert setup_agent('claude')=='existing'
 assert (bin/'claude').readlink()==original
+stamp=managed_link('claude')
+assert stamp and not managed_link('codex')
+assert not remove_links({'claude':'changed'})
+assert (bin/'claude').readlink()==original
+assert remove_links({'claude':stamp})
+assert original.exists() and not (bin/'claude').is_symlink()
+(bin/'claude').symlink_to(original)
+assert not managed_link('claude') and not remove_links({'claude':stamp})
+assert (bin/'claude').readlink()==original
+(bin/'claude').unlink()
+exe(bin/'claude','echo user')
+assert not remove_links({'claude':stamp})
+assert 'user' in (bin/'claude').read_text()
 exe(bin/'codex','exit 1')
 assert setup_agent('codex')=='verify'
 assert 'exit 1' in (bin/'codex').read_text()

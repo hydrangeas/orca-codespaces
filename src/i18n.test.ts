@@ -125,3 +125,31 @@ test('closing a session hides Cancel independently of the localized progress lab
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })
+
+for (const t of [en, ja]) test('unlink only after confirming the listed paths in ' + t.connectionDetails, async () => {
+  const calls: unknown[] = []
+  const host = mockHost({ requests: {
+    ...requests,
+    'review.session': () => ({
+      phase: 'ready', sessionId: 'current', text: 'demo-pr-24', pr: 'orchard/api#24', alias: 'orca-cs-17-1',
+      links: calls.length ? [] : ['claude'], auth: { codex: 'out', claude: 'in' }
+    }),
+    'review.desktop': input => {
+      calls.push(input)
+      return { message: msg.linksRemoved }
+    }
+  } })
+  const view = await mount(panel, { host, locale: t === ja ? 'ja' : 'en', persisted: { plugin: { accountId: 17 } } })
+  try {
+    await view.press({ text: t.unlink })
+    assert.ok(view.find({ text: t.unlinkInfo('~/.local/bin/claude') }))
+    await view.press({ text: t.cancel })
+    assert.deepEqual(calls, [])
+    await view.press({ text: t.unlink })
+    await view.press({ text: t.unlinkConfirm })
+    assert.deepEqual(calls, [{ action: 'unlink', sessionId: 'current', confirmed: true }])
+    assert.equal(view.find({ text: t.unlink }), null)
+    assert.ok(view.find({ text: t === ja ? msg.linksRemoved.ja : msg.linksRemoved.en }))
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})

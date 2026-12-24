@@ -811,7 +811,8 @@ async function sessionRequest(input:import('./protocol').SessionInput) {
     }
     if(previous.phase!==state.phase || previous.text!==state.text || previous.alias!==state.alias ||
        previous.selecting!==state.selecting || previous.ending!==state.ending || previous.warning!==state.warning ||
-       previous.sessionId!==state.sessionId || !sameTools(previous.auth,state.auth) || !sameTools(previous.agents,state.agents) ||
+       previous.sessionId!==state.sessionId || previous.links?.join()!==state.links?.join() ||
+       !sameTools(previous.auth,state.auth) || !sameTools(previous.agents,state.agents) ||
        previous.pr!==state.pr || previous.sha!==state.sha)set(session,state)
     if((['busy','unknown'].includes(previous.phase) && state.phase!=='busy') ||
        (previous.phase==='ready' && !active()))void refresh()
@@ -828,7 +829,7 @@ async function sessionRequest(input:import('./protocol').SessionInput) {
   }
 }
 type Legacy = import('./protocol').Legacy
-const toolsState=atom<{id:string,busy?:boolean,items?:Legacy[],message?:string,registrations?:import("./protocol").Registration[],remove?:string,confirm?:Legacy}>({id:''})
+const toolsState=atom<{id:string,busy?:boolean,unlink?:boolean,items?:Legacy[],message?:string,registrations?:import("./protocol").Registration[],remove?:string,confirm?:Legacy}>({id:''})
 async function desktop(input:import('./protocol').DesktopInput){
   const id=input.sessionId
   if(read(session).sessionId!==id||(read(toolsState).id===id&&read(toolsState).busy))return
@@ -837,7 +838,8 @@ async function desktop(input:import('./protocol').DesktopInput){
     .then(result => ({ ...result, message: result.message[language] }))
     .catch(()=>({message:t.responseFailed}))
   if(read(toolsState).id===id)set(toolsState,{id,...result})
-  if(input.action==="open"&&read(session).phase==="ready"&&read(session).sessionId===id)await sessionRequest({mode:"read"})
+  if((input.action==='open'||input.action==='unlink')&&read(session).phase==='ready'&&read(session).sessionId===id)
+    await sessionRequest({mode:'read'})
 }
 
 function cleanup(id: string) {
@@ -887,7 +889,7 @@ function cleanup(id: string) {
 }
 
 function connectionStatus(item?: Item) {
-  const { phase, text, agents, auth, warning, pr, sha, alias, sessionId, selecting, ending } = read(session)
+  const { phase, text, agents, auth, links, warning, pr, sha, alias, sessionId, selecting, ending } = read(session)
   const disconnect = () => sessionRequest({ mode: 'stop' })
   if (phase === 'unknown') return <Stack gap="sm">
     <Callout tone="warning" title={pr}>{text}</Callout>
@@ -941,7 +943,7 @@ function connectionStatus(item?: Item) {
       {auth?.claude === 'out' && <Text size="xs">claude auth login</Text>}
     </Stack>}
     <Collapsible title={t.connectionDetails} defaultOpen={needsLogin}
-      onChange={open => { if (!open && view?.items) set(toolsState, { id: '' }) }}
+      onChange={open => { if (!open && (view?.items || view?.unlink)) set(toolsState, { id: '' }) }}
       description={complete ? t.toolsReady : undefined}>
       <Stack gap="sm">
         {!view?.items && <Stack gap="xs">
@@ -950,7 +952,15 @@ function connectionStatus(item?: Item) {
           {installed && auth && <Text size="xs">{toolLabel(agents)}</Text>}
           {complete && <Text size="xs">{toolLabel(auth)}</Text>}
         </Stack>}
-        {sessionId && cleanup(sessionId)}
+        {sessionId && !view?.unlink && cleanup(sessionId)}
+        {sessionId && !!links?.length && !view?.items && (view?.unlink ? <Stack gap="xs">
+          <Text size="xs">{t.unlinkInfo(links.map(name => '~/.local/bin/' + name).join(', '))}</Text>
+          <Row gap="xs" wrap>
+            <Button size="xs" variant="ghost" onPress={() => set(toolsState, { id: '' })}>{t.cancel}</Button>
+            <Button size="xs" tone="danger" onPress={() => desktop({ action: 'unlink', sessionId, confirmed: true })}>{t.unlinkConfirm}</Button>
+          </Row>
+        </Stack> : <Button size="xs" variant="ghost" disabled={!!view?.busy || !!selecting}
+          onPress={() => set(toolsState, { id: sessionId, unlink: true })}>{t.unlink}</Button>)}
       </Stack>
     </Collapsible>
     <Separator />
@@ -1103,7 +1113,7 @@ function list({ items, totals, layout, aliases, reviews, requests }: ViewIndex, 
       {prepareRepository(items, info, term)}
     </Stack>
     {visible.pager}
-    {visible.canConnect && (!ref || reviews.get(ref) === null) && !urls?.length && <Text size="xs" muted>{t.risk}</Text>}
+    {visible.canConnect && (!ref || reviews.get(ref) === null) && !urls?.length && reviewNotice(false)}
     {entries.length ? <Stack gap="xs">{entries}</Stack>
       : repositoryKey(term) || visible.pinned ? null
       : <Box paddingY="lg" align="center" gap="sm">

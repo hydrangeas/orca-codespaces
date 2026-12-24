@@ -4,13 +4,22 @@ import { sessions } from './session.mjs'
 import { reviewHandler, requestedReviews } from "./review"
 import { provisionHandler } from './provision'
 import { fastHandler, overview } from './fast'
+import { closeRelays } from './tunnel.mjs'
 import { operationGuard, perform } from './connection'
 import { commandText } from './commands'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { diagnose, listSpaces } from './github'
 import { copyToClipboard, localClient } from './windows.mjs'
 
+let shutdown: (() => Promise<void>) | undefined
+
+export async function deactivate() {
+  await shutdown?.()
+  shutdown = undefined
+}
+
 export default function activate(api: OrcaWorkerApi): void {
+  const lifetime = new AbortController()
   const guard = operationGuard()
   api.panels.handle("github.requests", async (account, {signal}) => {
     const client = localClient(signal)
@@ -19,6 +28,10 @@ export default function activate(api: OrcaWorkerApi): void {
   })
   const review = guard(reviewHandler())
   const flow = sessions(review,{host:api.host,changed:(id:string)=>api.panels.post('review.closed',id)})
+  shutdown = async () => {
+    lifetime.abort()
+    await Promise.all([flow.dispose(), closeRelays()])
+  }
   api.panels.handle('review.desktop', input=>flow.desktop(input))
   api.panels.handle('review.session', async input => {
     if (input.mode === 'read') return input.probe && flow.read().phase==='idle' ? probeCli() : flow.poll()
@@ -46,7 +59,7 @@ export default function activate(api: OrcaWorkerApi): void {
   const connect = guard(perform)
   const manage = guard(fastHandler())
   api.panels.handle('tunnel.overview', (_, { signal }) => overview(signal))
-  api.panels.handle('tunnel.manage', (input, { signal }) => manage(input, signal))
+  api.panels.handle('tunnel.manage', (input, { signal }) => manage(input, AbortSignal.any([signal, lifetime.signal])))
   api.panels.handle('github.connect', async (request, { signal }) => {
     const client = localClient(signal)
     if (client.error !== undefined) return { status: 'error' as const, message: client.error }
