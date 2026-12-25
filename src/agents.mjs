@@ -1,6 +1,6 @@
 // Embedded in the remote Python bootstrap. Only pinned Linux x64 npm artifacts are accepted.
 export const agents = String.raw`
-import base64, time
+import base64, re, stat, time
 packages={
     "codex":("@openai/codex/-/codex-0.179.0-linux-x64.tgz",161972582,
         "4+3scHuHLyLkwveuIEifTvBeNJq+P66Y1S/e/b6DhJ07egobs0yjfLqDt4eLgrKHqGjjZOZGPC7D6ExlGWBMqA==",
@@ -9,6 +9,50 @@ packages={
         "LLVrbo5J4D4//6I7dIgjByiWa11cKTS4Urj61LyE454PR8oa4jnp9xmDXqTihZ9qd6tvGhVaxwHvUBsM2htqcg==",
         "claude","2.1.353")
 }
+# A name or symlink target alone cannot distinguish our install from one
+# the user created later. Record both identities only when publishing a link.
+def link_stamp(link,target):
+    def identity(st): return (st.st_dev,st.st_ino,st.st_ctime_ns,st.st_size)
+    return repr((str(target),identity(link),identity(target.lstat())))
+
+def managed_link(tool,folder=None):
+    if tool not in packages: return None
+    local=Path.home()/".local"
+    base=local/"share"/"orca-pr-agents"
+    directory=local/"bin"
+    link=directory/tool if folder is None else tool
+    try:
+        if directory.resolve()!=directory: return None
+        target=Path(os.readlink(link,dir_fd=folder))
+        parts=target.relative_to(base).parts
+        if not parts or not re.fullmatch(tool+r"-\d+\.\d+\.\d+-tmp[a-z0-9_]{8}",parts[0]): return None
+        package=base/parts[0]
+        if target!=package/packages[tool][3] or target.resolve()!=target or not target.is_file(): return None
+        receipt=os.open(package/".orca-link",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(receipt).st_mode): return None
+            saved=os.read(receipt,8192)
+        finally: os.close(receipt)
+        info=os.stat(link,dir_fd=folder,follow_symlinks=False)
+        if not stat.S_ISLNK(info.st_mode): return None
+        stamp=link_stamp(info,target)
+        if saved==stamp.encode(): return stamp
+    except (OSError,RuntimeError,ValueError): pass
+
+def remove_links(links):
+    # Check the whole confirmed set before touching anything, then recheck
+    # each entry through the same directory descriptor used for unlink.
+    if not links or any(not v or managed_link(k)!=v for k,v in links.items()): return False
+    try:
+        folder=os.open(Path.home()/".local"/"bin",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            for tool,stamp in links.items():
+                if managed_link(tool,folder)!=stamp: return False
+                os.unlink(tool,dir_fd=folder)
+            return True
+        finally: os.close(folder)
+    except OSError: return False
+
 def setup_agent(tool,cancelled=lambda:None):
     home=Path.home()
     local=home/".local"
@@ -38,7 +82,7 @@ def setup_agent(tool,cancelled=lambda:None):
         base=local/"share"/"orca-pr-agents"
         for path in (dest.parent,base):
             resolved=path.resolve()
-            if home.resolve() not in resolved.parents or Path(root).resolve() in resolved.parents or resolved==Path(root).resolve(): return "conflict"
+            if path!=resolved or home.resolve() not in resolved.parents or Path(root).resolve() in resolved.parents or resolved==Path(root).resolve(): return "conflict"
             path.mkdir(mode=0o700,parents=True,exist_ok=True)
         if shutil.disk_usage(base).free<800*1024*1024: return phase
         with tempfile.TemporaryDirectory(dir=base) as folder:
@@ -63,7 +107,10 @@ def setup_agent(tool,cancelled=lambda:None):
             phase="publish"
             final=base/(tool+"-"+version+"-"+tmp.name)
             package.rename(final)
-            try: dest.symlink_to(final/relative)
+            try:
+                with (final/".orca-link").open("x") as receipt:
+                    dest.symlink_to(final/relative)
+                    receipt.write(link_stamp(dest.lstat(),final/relative))
             except BaseException:
                 if not dest.is_symlink() or dest.resolve()!=(final/relative).resolve(): shutil.rmtree(final,ignore_errors=True)
                 raise

@@ -243,8 +243,14 @@ export const msg = {
     'Could not confirm the switch. Try again with Open workspace.',
     '切り替えを確認できません。「ワークスペースを開く」から再試行できます。'),
   selectionChanged: pair(
-    'Automatic switching stopped because the selection changed.',
-    '選択先が変更されたため、自動切り替えを終了しました。'),
+    'Workspace switching stopped because the selection changed.',
+    '選択先が変更されたため、切り替えを終了しました。'),
+  linksRemoved: pair(
+    'Removed the agent links. The packages and sign-ins are unchanged.',
+    'エージェントのリンクを削除しました。パッケージと認証情報は残っています。'),
+  unlinkUnknown: pair(
+    'Could not confirm removal. Check ~/.local/bin in the Codespace.',
+    '削除を確認できません。Codespace の ~/.local/bin を確認してください。'),
 
   // unregister.mjs
   registrationChanged: pair(
@@ -393,6 +399,9 @@ export const msg = {
   pairing: pair(
     'Pairing and registering the workspace',
     'ペアリングしてワークスペースを登録中'),
+  reconnecting: pair(
+    'Reconnecting with the saved pairing',
+    '保存済みのペアリングで再接続中'),
   finalCheck: pair(
     'Running final checks',
     '最終照合中'),

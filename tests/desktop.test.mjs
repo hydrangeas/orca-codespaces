@@ -13,7 +13,7 @@ function fixture(){
   const projects=workspaces.map(w=>({hostId:w.hostId,id:w.projectId,path:w.path,kind:'git',hidden:false}))
   const actions=[]
   const host={async call(method,input){
-    if(method==='workspace.readContext')return {workspaceId:host.active}
+    if(method==='workspace.readContext')return host.active?{workspaceId:host.active}:null
     if(method==='workspace.list')return {workspaces,truncated:host.partial}
     if(method==='project.list')return {projects}
     actions.push([method,input])
@@ -35,7 +35,7 @@ test('desktop refuses ambiguous identity, wrong runtime, stale session and incom
     x=>x.current.projectId='wrong',x=>x.host.partial=true,x=>x.current.path='/tmp']){
     const x=fixture()
     mutate(x)
-    assert.ok(await openWorkspace(x.host,x.job,()=>true,false))
+    assert.ok(await openWorkspace(x.host,x.job,()=>true,false,async()=>{}))
     assert.equal(x.actions.length,0)
   }
   const x=fixture()
@@ -70,32 +70,44 @@ test('legacy orphan must still match branch, host, root, single workspace and ol
 })
 
 import {selectDesktop} from '../src/session.mjs'
-test('headless activation uses the verified remote repo only when desktop discovery fails',async()=>{
+test('manual open waits for the public catalog and never asks the SSH channel to navigate',async()=>{
   const x=fixture()
-  x.job.repoId='12345678-1234-1234-1234-123456789012'
+  x.job.repoId=x.job.id
   const requests=[]
-  x.job.link={read:async request=>{requests.push(request);x.host.active=x.job.repoId+'::'+x.job.root;return {requested:true}}}
-  assert.equal(await selectDesktop(x.host,x.job,()=>true,false),undefined)
-  assert.deepEqual(requests,['focus '+x.job.repoId])
-  x.current.projectId=x.job.repoId
-  await selectDesktop(x.host,x.job,()=>true,true)
-  assert.equal(requests.length,1)
-  assert.equal(x.actions.length,1)
+  x.job.link={read:async request=>requests.push(request)}
+  assert.ok(await openWorkspace(x.host,x.job,()=>true,false,async()=>{}))
+  assert.deepEqual(x.actions,[])
+  x.current.branch='refs/heads/feature'
+  let attempts=0
+  const tick=async()=>{if(++attempts===2)x.current.projectId=x.job.repoId}
+  assert.equal(await openWorkspace(x.host,x.job,()=>true,false,tick),undefined)
+  assert.deepEqual(x.actions,[['workspace.open',{workspaceId:'one'}]])
+  assert.deepEqual(requests,[])
 })
-test('no viewer request after disconnect, while checking auth, or with malformed id',async()=>{
+test('no viewer request after disconnect, during auth or on failure to read selection',async()=>{
   const x=fixture()
-  const requests=[]
-  x.job.link={read:async key=>{requests.push(key);return {requested:false}}}
-  x.job.repoId='untrusted\nother'
-  assert.ok(await selectDesktop(x.host,x.job,()=>true,false))
-  x.job.repoId='12345678-1234-1234-1234-123456789012'
   await selectDesktop(x.host,x.job,()=>false,false)
   x.job.checking=true
-  await selectDesktop(x.host,x.job,()=>true,false)
-  assert.equal(requests.length,0)
-  x.job.checking=false
   assert.ok(await selectDesktop(x.host,x.job,()=>true,false))
-  assert.equal(requests.length,1)
+  x.job.checking=false
+  const call=x.host.call
+  x.host.call=async(method,...args)=>{
+    if(method==='workspace.readContext')throw Error()
+    return call(method,...args)
+  }
+  assert.ok(await selectDesktop(x.host,x.job,()=>true,false))
+  assert.deepEqual(x.actions,[])
+})
+test('a new manual choice during discovery takes precedence even on manual retry',async()=>{
+  const x=fixture()
+  x.host.active='before'
+  const call=x.host.call
+  x.host.call=async(method,...args)=>{
+    if(method==='workspace.list')x.host.active=null
+    return call(method,...args)
+  }
+  assert.ok(await openWorkspace(x.host,x.job,()=>true,false,async()=>{}))
+  assert.deepEqual(x.actions,[])
 })
 
 test('automatic switch retries an accepted but missed event and stops on selection',async()=>{
@@ -119,14 +131,14 @@ test('manual selection and cancellation interrupt pending activation',async()=>{
     assert.deepEqual(x.actions,[])
   }
 })
-test('unconfirmed desktop and server requests are bounded and reported',async()=>{
+test('unconfirmed desktop requests are bounded and reported without an SSH fallback',async()=>{
   const x=fixture()
   x.host.ignore=true
   x.job.repoId=x.current.projectId=x.job.id
   let requests=0
   x.job.link={read:async()=>{requests++;return {requested:true}}}
   assert.match((await openWorkspace(x.host,x.job,()=>true,true,async()=>{})).ja,/確認できません/)
-  assert.equal(requests,3)
+  assert.equal(requests,0)
   assert.equal(x.actions.length,3)
 })
 test('host missing from worktree requires unique project ownership',async()=>{
@@ -155,11 +167,21 @@ test('remote identity confirms an unlisted workspace only on the paired host',as
     const x=fixture()
     x.job.repoId=x.job.id
     x.job.instance='12345678-1234-4234-8234-123456789014'
-    x.job.link={read:async()=>{
-      x.host.active='identity:wt2:'+encodeURIComponent(correct?x.current.hostId:x.old.hostId)+':'+x.job.instance
-      return {requested:true}
-    }}
+    x.host.active='identity:wt2:'+encodeURIComponent(correct?x.current.hostId:x.old.hostId)+':'+x.job.instance
     const warning=await openWorkspace(x.host,x.job,()=>true,false,async()=>{})
     assert.equal(!warning,correct)
+  }
+})
+
+test('a listed identity for a different host or instance cannot be opened',async()=>{
+  for(const wrong of ['host','instance',null]){
+    const x=fixture()
+    x.current.projectId=x.job.repoId=x.job.id
+    x.job.instance='12345678-1234-4234-8234-123456789014'
+    x.current.id='identity:wt2:'+encodeURIComponent(wrong==='host'?x.old.hostId:x.current.hostId)+':'+
+      (wrong==='instance'?x.job.id:x.job.instance)
+    const warning=await openWorkspace(x.host,x.job,()=>true,false,async()=>{})
+    assert.equal(!!warning,!!wrong)
+    assert.equal(x.actions.length,wrong?0:1)
   }
 })

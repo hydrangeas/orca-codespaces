@@ -40,7 +40,7 @@ async function setup(t, login = 'dev', parent = process.pid) {
   const first = await line()
   async function commit() {
     assert.match(first ?? '', /^ready [0-9a-f]{32}$/, log)
-    child.stdin.end('commit\n')
+    child.stdin.write('commit\n')
     const generation = first.split(' ')[1]
     assert.equal(await line(), generation)
     return generation
@@ -81,13 +81,23 @@ test('one verified tunnel, stale control rejected, concurrent streams and gracef
   await assert.rejects(readFile(join(cwd, '.ssh', '.orca-relay-dir')), { code: 'ENOENT' })
 })
 
-for (const reason of ['EOF before commit', 'unexpected login', 'parent exits']) {
+for (const reason of ['EOF before commit', 'worker unload after commit', 'unexpected login', 'parent exits']) {
   test('relay tears down when ' + reason, { timeout: 30000 }, async t => {
     const parent = spawn(node, ['-e', 'setInterval(()=>{},10000)'])
     t.after(() => parent.kill())
-    const { child, first, commit, exited, run, cwd } = await setup(t, reason === 'unexpected login' ? 'other' : 'dev', parent.pid)
+    const login = reason === 'unexpected login' ? 'other' : 'dev'
+    const { child, first, commit, exited, run, cwd, options } = await setup(t, login, parent.pid)
     if (reason === 'unexpected login') assert.equal(first, 'failed-ssh')
-    else if (reason === 'parent exits') { await commit(); parent.kill() }
+    else if (reason === 'worker unload after commit') {
+      await commit()
+      const proxy = spawn(node, [cli, 'proxy', alias], options)
+      t.after(() => proxy.kill())
+      const ended = once(proxy, 'exit')
+      proxy.stdin.write('open')
+      assert.equal(String((await once(proxy.stdout, 'data'))[0]), 'open')
+      child.stdin.end()
+      await ended
+    } else if (reason === 'parent exits') { await commit(); parent.kill() }
     else { assert.match(first, /^ready /); child.stdin.end() }
     await exited
     assert.equal((await run('status')).stdout.trim(), 'idle')

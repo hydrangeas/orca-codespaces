@@ -8,13 +8,22 @@ import { fastHandler, overview } from './fast'
 import { operationGuard, perform } from './connection'
 import { boundSpace, workspaceTracker } from './workspaces'
 import { deleteSpace } from './delete'
-import { relayAlias } from './tunnel.mjs'
+import { closeRelays, relayAlias } from './tunnel.mjs'
 import { commandText } from './commands'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { diagnose, listSpaces } from './github'
 import { copyToClipboard, localClient } from './windows.mjs'
 
+let shutdown: (() => Promise<void>) | undefined
+
+export async function deactivate() {
+  const stop = shutdown
+  shutdown = undefined
+  await stop?.()
+}
+
 export default function activate(api: OrcaWorkerApi): void {
+  const lifetime = new AbortController()
   const guard = operationGuard()
   api.panels.handle("github.requests", async (account, {signal}) => {
     const client = localClient(signal)
@@ -29,6 +38,10 @@ export default function activate(api: OrcaWorkerApi): void {
     changed: (id: string) => api.panels.post('review.closed', id),
     bound: (...args: Parameters<typeof tracker.bind>) => tracker.bind(...args).catch(() => {})
   })
+  shutdown = async () => {
+    lifetime.abort()
+    await Promise.all([flow.dispose(), closeRelays()])
+  }
   api.panels.handle('workspace.pull', (id, { signal }) => linkedPull(api.host, cliCall, id, signal))
   api.panels.handle('review.desktop', input=>flow.desktop(input))
   api.panels.handle('review.session', async input => {
@@ -41,6 +54,7 @@ export default function activate(api: OrcaWorkerApi): void {
       return {phase:'error',text:client.error}
     }
     if(input.mode==='shutdown')return flow.shutdown({run:client.run,signal:controller.signal},input.alias,input.sessionId)
+    if (input.mode !== 'start' || lifetime.signal.aborted) return flow.read()
     return flow.start(client, { ...input, workspaceId: focused }, controller)
   })
   api.panels.handle("github.review", (input, {signal}) => {
@@ -115,7 +129,7 @@ export default function activate(api: OrcaWorkerApi): void {
   const connect = guard(perform)
   const manage = guard(fastHandler())
   api.panels.handle('tunnel.overview', (_, { signal }) => overview(signal))
-  api.panels.handle('tunnel.manage', (input, { signal }) => manage(input, signal))
+  api.panels.handle('tunnel.manage', (input, { signal }) => manage(input, AbortSignal.any([signal, lifetime.signal])))
   api.panels.handle('github.connect', async (request, { signal }) => {
     const client = localClient(signal)
     if (client.error !== undefined) return { status: 'error' as const, message: client.error }

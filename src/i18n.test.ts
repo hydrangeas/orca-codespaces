@@ -126,3 +126,58 @@ test('closing a session hides Cancel independently of the localized progress lab
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })
+
+for (const t of [en, ja]) test('unlink only after confirming the listed paths in ' + t.connectionDetails, async () => {
+  const calls: unknown[] = []
+  const host = mockHost({ requests: {
+    ...requests,
+    'review.session': () => ({
+      phase: 'ready', sessionId: 'current', text: 'demo-pr-24', pr: 'orchard/api#24', alias: 'orca-cs-17-1',
+      links: calls.length ? [] : ['claude'], auth: { codex: 'out', claude: 'in' }
+    }),
+    'review.desktop': input => {
+      calls.push(input)
+      return { message: msg.linksRemoved }
+    }
+  } })
+  const view = await mount(panel, { host, locale: t === ja ? 'ja' : 'en', persisted: { plugin: { accountId: 17 } } })
+  try {
+    await view.toggle({ label: t.connectionDetails })
+    await view.press({ text: t.unlink })
+    assert.ok(view.find({ text: t.unlinkInfo('~/.local/bin/claude') }))
+    await view.press({ text: t.cancel })
+    assert.deepEqual(calls, [])
+    await view.press({ text: t.unlink })
+    await view.toggle({ label: t.connectionDetails })
+    await view.toggle({ label: t.connectionDetails })
+    assert.equal(view.find({ text: t.unlinkConfirm }), null)
+    await view.press({ text: t.unlink })
+    await view.press({ text: t.unlinkConfirm })
+    assert.deepEqual(calls, [{ action: 'unlink', sessionId: 'current', confirmed: true }])
+    assert.equal(view.find({ text: t.unlink }), null)
+    assert.ok(view.find({ text: t === ja ? msg.linksRemoved.ja : msg.linksRemoved.en }))
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
+
+test('a lost unlink reply prompts a manual check and refreshes the offered links', async () => {
+  let sent = 0
+  const host = mockHost({ requests: {
+    ...requests,
+    'review.session': () => ({
+      phase: 'ready', sessionId: 'current', text: 'demo-pr-24', links: sent ? [] : ['codex', 'claude']
+    }),
+    'review.desktop': () => { sent++; throw Error('timeout') }
+  } })
+  const view = await mount(panel, { host, locale: 'en', persisted: { plugin: { accountId: 17 } } })
+  try {
+    await view.toggle({ label: en.connectionDetails })
+    await view.press({ text: en.unlink })
+    assert.ok(view.find({ text: en.unlinkInfo('~/.local/bin/codex, ~/.local/bin/claude') }))
+    await view.press({ text: en.unlinkConfirm })
+    assert.equal(sent, 1)
+    assert.ok(view.find({ text: msg.unlinkUnknown.en }))
+    assert.equal(view.find({ text: en.unlink }), null)
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
