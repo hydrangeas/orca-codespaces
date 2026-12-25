@@ -31,6 +31,12 @@ function fake(...answers) {
   } }
 }
 
+test('preview never sends DELETE even when the target is unchanged', async () => {
+  const gh = fake(account, raw, account)
+  assert.deepEqual(await gh.send({ mode: 'preview', target }), { status: 'preview', target })
+  assert.deepEqual(gh.calls, [user, get, user])
+})
+
 test('preview reads fresh metadata without waking the host, delete verifies it again', async () => {
   const current = { ...raw, git_status: { ref: 'main', has_uncommitted_changes: true, has_unpushed_changes: false } }
   const gh = fake(account, current, account, account, current, account, {})
@@ -94,6 +100,21 @@ test('rejects ID, name, owner, repository or account drift before DELETE', async
     assert.equal((await gh.send()).status, 'error')
     assert.ok(!gh.calls.some(args => args.includes('DELETE') || args.includes('--paginate')))
   }
+})
+
+test('a repository transfer blocks deletion even when the Codespace owner and ID match', async () => {
+  const moved = { ...raw, repository: { ...raw.repository, owner: { login: 'another-team' } } }
+  const gh = fake(account, moved, account)
+  assert.deepEqual(await gh.send(), { status: 'error', message: msg.accountOrSpaceChanged })
+  assert.deepEqual(gh.calls, [user, get])
+})
+
+test('cancellation during the relay check prevents DELETE', async () => {
+  const controller = new AbortController()
+  const gh = fake(account, raw, account)
+  const result = await gh.send(request, undefined, async () => controller.abort(), controller.signal)
+  assert.equal(result.status, 'error')
+  assert.ok(!gh.calls.some(args => args.includes('DELETE')))
 })
 
 test('404 on GET or DELETE requires absence by ID on a complete same-account list', async () => {
