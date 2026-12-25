@@ -194,8 +194,9 @@ export async function inspect(signal) {
   return { alias, generation, active }
 }
 
-// A standard connection does not require a standalone Node runtime. Without
-// a published relay address there is no local relay to protect from deletion.
+// Skip the Node runtime check for standard SSH users without a relay address.
+// This assumes the address file and control socket stay published. External
+// cleanup can make a relay appear idle while existing SSH streams still work.
 export async function relayAlias(signal) {
   const local = localPaths()
   if (local) {
