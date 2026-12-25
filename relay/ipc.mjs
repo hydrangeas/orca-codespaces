@@ -105,6 +105,8 @@ export async function listen(alias, data, control, abort) {
     try {
       await rename(staged, location)
       published = true
+      // TODO(PR #9): Abort the relay if its address file, socket directory
+      // or control socket disappears, even while an SSH stream is active.
     } catch (error) {
       await unlink(staged)
       throw error

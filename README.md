@@ -26,6 +26,10 @@ A workspace created from a PR task fills in its PR URL when focused. Otherwise, 
 - Use a private device. Process arguments can expose pairing codes. Port registrations persist after disconnecting.
 - Save work and **Disconnect and stop** to avoid continued [Codespaces](https://github.com/codespaces) compute charges.
 
+## Delete
+
+Use the trash button on a PR row or expand another Codespace to find it. Disconnect and stop any relay first. The panel checks GitHub’s status without starting a stopped Codespace. Back up local-only files and agent session history before deleting, even if Git shows no changes. Deletion is permanent.
+
 ## Verify and package
 
 Run these commands from a clean Git checkout with Node.js 24, Python 3.9+ and the Orca CLI.
