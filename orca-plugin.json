@@ -14,6 +14,7 @@
   "pluginApi": 1,
   "main": "src/worker.ts",
   "contributes": {
+    "events": [{ "on": "workspace.created" }, { "on": "workspace.removed" }, { "on": "workspace.changed" }],
     "panels": [
       {
         "id": "codespaces",
@@ -24,5 +25,5 @@
       }
     ]
   },
-  "capabilities": [{ "kind": "workspace:read" }, { "kind": "workspace:write" }]
+  "capabilities": [{ "kind": "workspace:read" }, { "kind": "workspace:write" }, { "kind": "storage:own" }]
 }

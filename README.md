@@ -30,6 +30,10 @@ A workspace created from a PR task fills in its PR URL when focused. Otherwise, 
 
 Use the trash button on a PR row or expand another Codespace to find it. Disconnect and stop any relay first. The panel checks GitHub’s status without starting a stopped Codespace. Back up local-only files and agent session history before deleting, even if Git shows no changes. Deletion is permanent.
 
+After the first fetch, the plugin saves workspace IDs, host IDs and linked PR references in Orca’s plugin storage for the current GitHub account. When you connect from a workspace linked to that PR, a verified review session records the repository and Codespace IDs before switching workspaces. Removing the last workspace linked to a PR can show **Keep** and **Delete** at the top of the panel, including the next time you open it. Only that recorded, disconnected PR Codespace qualifies. A matching name or PR number alone is insufficient. **Keep** dismisses that question permanently. You can still delete the Codespace from the list. Clearing the panel’s history also clears saved links and pending questions.
+
+If Orca missed a removal event, the plugin checks saved local worktree identities against a complete workspace list. Paired servers require a removal event because losing contact with a server can hide its workspaces. If Orca cannot verify the links, use the list to review the Codespace manually.
+
 ## Verify and package
 
 Run these commands from a clean Git checkout with Node.js 24, Python 3.9+ and the Orca CLI.

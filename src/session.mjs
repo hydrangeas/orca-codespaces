@@ -1,7 +1,7 @@
 import { msg, prefixed, checkingTool, combine, preflightError, sessionError } from './messages.ts'
 import {unregister} from './unregister.mjs'
 import {openWorkspace,inspectLegacy,changeVisibility} from './desktop.mjs'
-import {reviewKey} from './list.ts'
+import {dedicatedTo,reviewKey} from './list.ts'
 import {writeFile,readFile} from 'node:fs/promises'
 import {cliCall} from './orca-cli.mjs'
 import {join,dirname} from 'node:path'
@@ -342,6 +342,10 @@ export function sessions(review, deps={}){
       job.port=port
       job.display=display
       signal.throwIfAborted()
+      if(input.workspaceId && deps.bound && dedicatedTo(target,job.pr) && target.repoId===repoId){
+        await deps.bound(account.id,input.workspaceId,job.pr,{space:target.id,repoId})
+        signal.throwIfAborted()
+      }
       job.keep=true
       job.nextAuth=Date.now()+30000
       job.state={phase:'ready',auth:authStatus(data.auth),text:label,sha:sha.slice(0,8),agents:agentStatus(data.agents)}

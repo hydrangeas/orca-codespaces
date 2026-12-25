@@ -5,7 +5,7 @@ import {
 } from 'orca'
 import { commandText, type CopyRequest } from './commands'
 import { hostAlias, type Target, type Request } from './connection'
-import type { DeleteTarget } from './delete'
+import type { DeleteTarget, Offer } from './delete'
 import type { Diagnostic } from './github'
 import type { FastRequest, Overview } from './fast'
 import { counts, reviewKey, groups, hasRepository, repositoryKey, localTime, sameRows, sameSpace, rows, type Filter, type Snapshot } from './list'
@@ -80,7 +80,7 @@ const failure = atom('')
 const stale = atom(false)
 const pending = atom<{ alias: string, label: string } | null>(null)
 type Deletion = {
-  target: DeleteTarget, mode: 'preview' | 'delete' | 'check',
+  offer?: Offer, target: DeleteTarget, mode: 'preview' | 'delete' | 'check',
   error?: string, warning?: string, unconfirmed?: boolean
 }
 const deletion = atom<Deletion | null>(null)
@@ -128,8 +128,9 @@ function clearList() {
   set(preview, null)
 }
 
-function clearAction() {
+function clearAction(dismissOffer = false) {
   const closing = read(deletion)
+  if (closing?.offer && !dismissOffer) return
   set(deletion, null)
   set(consent, null)
   set(notice, null)
@@ -164,6 +165,7 @@ function resetSelection() {
 }
 
 function forget() {
+  void plugin.request('workspace.dismiss', null).catch(() => {})
   generation++
   set(accountId, null)
   resetSelection()
@@ -271,8 +273,54 @@ async function refresh(reuseUntil = 0) {
       if (requested && !read(stale) && read(snapshot)) set(accountOpen, false)
       lastCheck = read(stale) ? Date.now() : read(preview)?.saved ?? Date.now()
       set(loading, false)
+      offersDue = true
+      void checkOffers()
     }
   }
+}
+
+let offersDue = false
+let checkingOffers = false
+let panelContext: PanelContext | undefined
+
+async function checkOffers() {
+  const ctx = panelContext
+  const info = read(diagnostic)
+  const available = () => ctx && !ctx.signal.aborted && read(ctx.visible) && !read(busy) &&
+    !read(consent) && !read(switching) && !read(stale) && !!read(snapshot) &&
+    info?.account.id === read(accountId) && read(session).phase !== 'busy'
+  if (!offersDue || checkingOffers || !info || !ctx || !available()) return
+  checkingOffers = true
+  offersDue = false
+  const version = generation
+  try {
+    const result = await plugin.request('workspace.offer', info.account, { signal: ctx.signal, timeoutMs: 115000 })
+    if (result && version === generation && available() && !offersDue)
+      set(deletion, { ...result, mode: 'delete' })
+    else if (result) offersDue = true
+  } catch {
+    // Retry on the next refresh. Workspace discovery must not block the list.
+  } finally {
+    checkingOffers = false
+  }
+}
+
+async function closeDeletion(choice: Deletion) {
+  if (read(pending) || read(deletion) !== choice) return
+  if (choice.offer && choice.mode !== 'check') {
+    set(pending, { alias: 'dismiss', label: t.keep })
+    try {
+      await plugin.request('workspace.dismiss', choice.offer.id)
+    } catch {
+      set(deletion, { ...choice, warning: t.keepFailed })
+      return
+    } finally {
+      set(pending, null)
+    }
+  }
+  if (choice.offer) offersDue = true
+  clearAction(true)
+  void checkOffers()
 }
 
 function makeItem(space: SpaceRow): Item {
@@ -368,6 +416,12 @@ async function checkStatus(ctx: PanelContext) {
 }
 
 export function setup(ctx: PanelContext) {
+  panelContext = ctx
+  offersDue = false
+  const removals = plugin.on('workspace.removals', () => {
+    offersDue = true
+    void checkOffers()
+  })
   language = languageOf(env.locale)
   t = language === 'ja' ? ja : en
   // Migrate the old tab names without invalidating the user's saved view.
@@ -398,10 +452,11 @@ export function setup(ctx: PanelContext) {
   })
   const workspace = on('workspace.changed', ({ context }) => void follow(context?.workspaceId))
   const timer = setInterval(() => {
+    if (offersDue) void checkOffers()
     if(active() && read(session).phase!=='unknown' && Date.now()>=pollAt && (read(session).phase==='busy'||read(ctx.visible)))void sessionRequest({mode:'read'})
     if(read(session).phase!=='busy')void checkStatus(ctx)
   },1000)
-  return () => { closed.dispose(); workspace.dispose(); focused = ''; clearInterval(timer); sequence++; generation++; copyGeneration++ }
+  return () => { removals.dispose(); closed.dispose(); workspace.dispose(); focused = ''; clearInterval(timer); sequence++; generation++; copyGeneration++ }
 }
 
 async function copy(request: CopyRequest) {
@@ -474,17 +529,21 @@ function trash(space: SpaceRow, account: Diagnostic['account'], blocked: boolean
 async function removeSpace(choice: Deletion) {
   if (read(pending) || read(loading) || (read(deletion) && read(deletion) !== choice)) return
   const info = read(diagnostic)
-  const { target, mode } = choice
+  const { target, mode, offer } = choice
   if (!info || info.account.id !== target.account.id || read(stale) || read(switching)) return
   const version = ++generation
   if (!read(deletion)) clearAction()
   set(pending, { alias: 'delete', label: t.deleting })
-  set(deletion, { target, mode })
+  set(deletion, { offer, target, mode })
   const finish = (data: Snapshot) => {
     set(pending, null)
     applyList(data, info)
     lastCheck = Date.now()
     nextCheck = 0
+    if (offer) {
+      set(deletion, null)
+      offersDue = true
+    }
     clearAction()
   }
   let retry = mode
@@ -492,19 +551,19 @@ async function removeSpace(choice: Deletion) {
     const unconfirmed = retry === 'delete' && message === undefined
     const error = message ?? (unconfirmed ? t.deleteRefreshOnClose
       : t.deleteRetry(retry === 'check' ? t.retryStatus : t.tryAgain))
-    set(deletion, { target, mode: retry, error, unconfirmed })
+    set(deletion, { offer, target, mode: retry, error, unconfirmed })
   }
   try {
     // A remounted panel must fetch a new list if a delete was in flight.
     if (mode === 'delete') set(preview, null)
     if (mode !== 'check') {
       const result = await plugin.request('github.delete', mode === 'preview'
-        ? { mode, target } : { mode, target, confirmed: true }, { timeoutMs: 115000 })
+        ? { mode, target } : { mode, target, confirmed: true, ...(offer && { offer }) }, { timeoutMs: 115000 })
       if (version !== generation) return
       if (result.status === 'error') return fail(result.message[language])
       if (result.status === 'unknown') return fail()
       if (result.status === 'preview') {
-        set(deletion, { target: result.target, mode: 'delete', warning: result.message?.[language] })
+        set(deletion, { offer, target: result.target, mode: 'delete', warning: result.message?.[language] })
         return
       }
       if (result.status === 'absent') return finish(result.snapshot)
@@ -513,7 +572,7 @@ async function removeSpace(choice: Deletion) {
     // off, retry only the complete listing, never the successful DELETE.
     retry = 'check'
     const until = Date.now() + transitionWindow
-    set(deletion, { target, mode: retry })
+    set(deletion, { offer, target, mode: retry })
     while (version === generation) {
       const result = await plugin.request('github.list', target.account, { timeoutMs: 55000 })
       if (version !== generation) return
@@ -541,12 +600,14 @@ function gitLosses({ uncommitted, unpushed }: DeleteTarget) {
 function deleteConfirmation(choice: Deletion) {
   const { target, mode, error, warning, unconfirmed } = choice
   const waiting = !!read(pending)
+  const dismissing = read(pending)?.alias === 'dismiss'
   if (mode === 'preview' && waiting) return <Spinner label={t.checking + '…'} />
   const requested = mode === 'check'
-  const label = waiting ? t.deleting : requested ? t.retryStatus : error ? t.tryAgain : t.deleteAction
+  const label = waiting && !dismissing ? t.deleting : requested ? t.retryStatus : error ? t.tryAgain : t.deleteAction
   return <Box key={'delete-' + target.id} gap="sm" padding="sm" radius="md" border background="card">
-    <Text weight="semibold">{requested ? t.deleteRequested : unconfirmed ? t.deleteUnconfirmed : t.deleteTitle}</Text>
+    <Text weight="semibold">{requested ? t.deleteRequested : unconfirmed ? t.deleteUnconfirmed : choice.offer ? t.workspaceDeleted : t.deleteTitle}</Text>
     <Stack gap="xs">
+      {choice.offer && <Text size="xs">{choice.offer.ref}</Text>}
       <Text size="xs">{target.name}</Text>
       {!requested && <Stack gap="xs">
         {gitLosses(target).map(loss => <Text key={loss} size="xs" tone="danger">{loss}</Text>)}
@@ -556,7 +617,7 @@ function deleteConfirmation(choice: Deletion) {
       {(error || warning) && <Text size="xs" tone="warning">{error || warning}</Text>}
     </Stack>
     <Row gap="xs" wrap>
-      <Button size="xs" variant="ghost" disabled={waiting} onPress={clearAction}>{requested || unconfirmed ? t.close : t.cancel}</Button>
+      <Button size="xs" variant="ghost" disabled={waiting} onPress={() => closeDeletion(choice)}>{requested || unconfirmed ? t.close : choice.offer ? t.keep : t.cancel}</Button>
       <Button size="xs" variant="solid" tone={mode === 'delete' ? 'danger' : 'neutral'}
         disabled={waiting} onPress={() => read(deletion) === choice && removeSpace(choice)}>{label}</Button>
     </Row>
@@ -690,7 +751,7 @@ function actions(space: SpaceRow, info: Diagnostic) {
     </Stack>
   }
   const removing = read(deletion)
-  const choice = removing?.target.id === id ? removing : undefined
+  const choice = !removing?.offer && removing?.target.id === id ? removing : undefined
   const expanded = read(details)
   const toggle = <Button size="xs" variant="ghost" icon={expanded ? 'collapse' : 'expand'}
     tooltip={expanded ? t.collapse : t.expand} onPress={() => set(details, !expanded)}>{t.details}</Button>
@@ -1219,7 +1280,7 @@ function createLayout(items: Item[], reviews: Reviews, totals: ReturnType<typeof
     const connected = active()
     const ready = read(session).phase === 'ready'
     const currentPage = read(page)
-    const removing = read(deletion)
+    const removing = read(deletion)?.offer ? null : read(deletion)
     const cached = layouts.get(blocked)
     const state = cached?.state
     if (cached && state && state.term === term && state.mode === mode && state.page === currentPage && state.inline === inline &&
@@ -1366,7 +1427,9 @@ export default function CodespacesPanel() {
   const data = read(snapshot)
   const info = read(diagnostic)
   const connected = !!read(accountId)
+  const removing = read(deletion)
   return <Stack gap="md">
+    {removing?.offer && deleteConfirmation(removing)}
     {connected ? <Box direction="row" align="center" gap="xs">
       <Box grow width={0} gap="none">
         <Row gap="xs">

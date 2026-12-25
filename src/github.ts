@@ -116,6 +116,7 @@ export function parseSpace(raw: unknown, account: Account): Space {
     owner: text(record(repo.owner).login), repo: text(repo.name),
     branch: typeof status.ref === 'string' && status.ref ? status.ref : ''
   }
+  if (typeof repo.id === 'number' && Number.isSafeInteger(repo.id) && repo.id > 0) space.repoId = repo.id
   if (typeof item.display_name === "string" && item.display_name) space.display = item.display_name
   if (pr) space.pr = Number(pr[1])
   if (typeof status.has_unpushed_changes === 'boolean') space.unpushed = status.has_unpushed_changes

@@ -31,7 +31,7 @@ test('host key pinned once, mismatch cannot overwrite',async()=>{
 for(const mode of ['create','resume','reuse','shutdown','switched','external','lost','desktop','saved','changed','mismatch','cancel','no-cli'])test('review session '+mode,async()=>{
   let state=mode==='create'?null:mode==='resume'?'Shutdown':'Available'
   const space={owner:account,id:17,name:'good-name',git_status:{ref:'feature'},display_name:'app-pr-42',repository:{id:11,owner:{login:'Team'},name:'App'}}
-  const posts=[],calls=[]
+  const posts=[],calls=[],bindings=[]
   const paths={gh:'C:/Program Files/GitHub CLI/gh.exe',ssh:'ssh',key:'C:/Test/.ssh/codespaces.auto'}
   let args,exit,closed=0
   const run=async a=>{
@@ -45,7 +45,7 @@ for(const mode of ['create','resume','reuse','shutdown','switched','external','l
     throw Error()
   }
   const id='aaaa-bbbb'
-  const flow=sessions(reviewHandler(),{cli:'orca',host:mode==='desktop'?{call:async method=>method==='workspace.list'
+  const flow=sessions(reviewHandler(),{bound:(...args)=>bindings.push(args),cli:'orca',host:mode==='desktop'?{call:async method=>method==='workspace.list'
     ?{workspaces:[{id:'one',hostId:'runtime:'+id,projectId:'r',kind:'worktree',path:root,branch:'feature'}]}
     :{opened:true}}:null,pin:async()=>{},channel:(_,a,onExit)=>{
     exit=onExit
@@ -64,13 +64,14 @@ for(const mode of ['create','resume','reuse','shutdown','switched','external','l
     if(a[1]==='ps')return {worktrees:[{repoId:'r',worktreeId:'r::'+root}]}
     return {}
   }})
-  const start=()=>flow.start({run,paths},{account,url,spaceId:mode==='changed'||!state?null:17,resume:mode==='resume',confirmed:true})
+  const start=()=>flow.start({run,paths},{account,url,workspaceId:'source',spaceId:mode==='changed'||!state?null:17,resume:mode==='resume',confirmed:true})
   start();start()
   if(mode==='cancel')await flow.stop()
   for(let n=0;n<100&&flow.read().phase==='busy';n++)await delay(5)
   assert.equal(posts.length,['create','resume'].includes(mode)?1:0)
   const success=['create','resume','reuse','shutdown','switched','external','lost','desktop','saved'].includes(mode)
   assert.equal(flow.read().phase,success?'ready':mode==='cancel'?'idle':'error',flow.read().text)
+  assert.deepEqual(bindings,success?[[7,'source',url,{space:17,repoId:11}]]:[])
   if(success){
     assert.equal(flow.read().alias,'orca-cs-7-17')
     assert.equal(flow.read().pr,'team/app#42')
