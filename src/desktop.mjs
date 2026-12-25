@@ -6,72 +6,67 @@ const runtime=id=>'runtime:'+encodeURIComponent(id)
 const sameBranch=(a,b)=>!!a && a===b
 const fallback=msg.switchFailed
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+export const validId=value=>typeof value==='string'&&uuid.test(value)
 
 // workspace.list can omit the host stamp. Only infer it from a unique project.
 function belongs(w,p,projects){
   return w.projectId===p.id && (w.hostId===p.hostId ||
     (w.hostId==null && projects.filter(x=>x.id===p.id).length===1))
 }
+function identityId(job){
+  if(validId(job.instance)&&validId(job.repoId))
+    return 'identity:wt2:'+encodeURIComponent(runtime(job.id))+':'+job.instance
+}
 async function targetRow(host,job){
-  const {workspaces,truncated}=await host.call('workspace.list')
+  const {workspaces,truncated}=await host.call('workspace.list',{}, {signal:job.controller?.signal})
   if(truncated)return
   const p={id:job.repoId,hostId:runtime(job.id)}
   let projects=[]
   if(workspaces.some(w=>w.projectId===p.id&&w.hostId==null)){
-    const ps=await host.call('project.list')
+    const ps=await host.call('project.list',{}, {signal:job.controller?.signal})
     if(!ps.truncated&&ps.projects.some(x=>x.id===p.id&&x.hostId===p.hostId&&x.path===job.root&&x.kind==='git'))
       projects=ps.projects
   }
-  const rows=workspaces.filter(w=>belongs(w,p,projects)&&w.kind==='worktree'&&w.path===job.root&&
-    (!w.branch||!job.target.branch||sameBranch(w.branch,job.target.branch)))
-  if(rows.length===1&&rows[0].id&&workspaces.filter(w=>w.id===rows[0].id).length===1)return rows[0]
-}
-function isTarget(job,row,id){
-  if(!id)return false
-  if(row)return row.id===id
-  // Remote catalog may not yet be visible to the desktop worker.
-  if(!uuid.test(job.repoId))return false
-  if(id===job.repoId+'::'+job.root)return true
-  return uuid.test(job.instance)&&id==='identity:wt2:'+encodeURIComponent(runtime(job.id))+':'+job.instance
-}
-async function selected(host){
-  try{return (await host.call('workspace.readContext'))?.workspaceId}
-  catch{return undefined}
+  const rows=workspaces.filter(w=>belongs(w,p,projects)&&w.kind==='worktree'&&w.path===job.root)
+  if(rows.length!==1)return
+  const {id,branch}=rows[0]
+  if(branch&&job.target.branch&&branch!==job.target.branch&&branch!=='refs/heads/'+job.target.branch)return
+  if(typeof id!=='string'||!id||workspaces.filter(w=>w.id===id).length!==1)return
+  if(id.startsWith('identity:')&&id!==identityId(job))return
+  return rows[0]
 }
 
-// The server emits a navigation event. An accepted request can precede the
-// desktop subscription, especially when resuming an existing Codespace.
+async function selected(host,job){
+  const context=await host.call('workspace.readContext',{}, {signal:job.controller?.signal})
+  if(context===null)return null
+  if(typeof context?.workspaceId!=='string'||!context.workspaceId)throw Error('unknown selection')
+  return context.workspaceId
+}
+
+// Remote CLI activation can finish before the desktop has discovered the host.
+// Only open an unambiguous listed row, and confirm selection on the desktop.
 export async function openWorkspace(host,job,live,automatic=true,pause=delay){
   if(!live())return
-  const before=await selected(host)
-  const waits=automatic?[700,1500,3000]:[0]
-  for(const wait of waits){
-    if(wait)await pause(wait)
+  const before=await selected(host,job)
+  const identity=identityId(job)
+  const options={signal:job.controller?.signal}
+  for(const wait of automatic?[700,1500,3000]:[0,350,700]){
+    if(wait)await pause(wait,undefined,options)
     if(!live())return
     const row=await targetRow(host,job).catch(()=>null)
-    const current=await selected(host)
     if(!live())return
-    if(isTarget(job,row,current))return
-    if(automatic&&current&&current!==before)return msg.selectionChanged
-    if(row){
-      try{await host.call('workspace.open',{workspaceId:row.id})}catch{}
-      await pause(350)
-      if(!live())return
-      const after=await selected(host)
-      if(after===row.id)return
-      if(automatic&&after&&after!==before)return fallback
-    }
+    const current=await selected(host,job)
     if(!live())return
-    if(uuid.test(job.repoId)&&job.link){
-      const result=await job.link.read('focus '+job.repoId).catch(()=>null)
-      if(!result)return fallback
-      await pause(550)
-      if(!live())return
-      const resolved=row||await targetRow(host,job).catch(()=>null)
-      const active=await selected(host)
-      if(isTarget(job,resolved,active))return
-      if(automatic&&active&&active!==before)return fallback
-    }
+    if(current&&(current===row?.id||current===identity))return
+    if(current!==before)return msg.selectionChanged
+    if(!row)continue
+    try{await host.call('workspace.open',{workspaceId:row.id},options)}catch{}
+    if(!live())return
+    await pause(350,undefined,options)
+    if(!live())return
+    const after=await selected(host,job)
+    if(after===row.id||after===identity)return
+    if(after!==before)return msg.selectionChanged
   }
   return fallback
 }

@@ -116,7 +116,7 @@ export async function serve({ alias, name, login, gh, ssh, parent, proxy }) {
     if (input === 'commit\n') commit.resolve()
     else if (!'commit\n'.startsWith(input)) abort()
   })
-  process.stdin.on('end', () => { if (input !== 'commit\n') abort() })
+  process.stdin.once('end', abort)
   function accept(pipe) {
     if (signal.aborted) return pipe.destroy()
     idle.open()

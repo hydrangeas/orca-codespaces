@@ -2,17 +2,18 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { confirmLaunch } from '../src/tunnel.mjs'
+import { closeRelays, confirmLaunch } from '../src/tunnel.mjs'
 
 const alias = 'orca-cs-1-2'
 const generation = 'a'.repeat(32)
 const other = 'b'.repeat(32)
 
-function handshake() {
+function handshake(t) {
   const controller = new AbortController()
   const child = Object.assign(new EventEmitter(), {
-    stdin: new PassThrough(), stdout: new PassThrough(), unref() {}
+    stdin: new PassThrough(), stdout: new PassThrough()
   })
+  t.after(() => child.emit('close'))
   const stops = []
   const relay = {
     async inspect() { return { alias, generation, active: 0 } },
@@ -26,8 +27,8 @@ function handshake() {
   return { controller, child, stops, relay, result, commit }
 }
 
-test('abort before ready closes the pipes without committing or stopping any relay', async () => {
-  const { controller, child, stops, result } = handshake()
+test('abort before ready closes the pipes without committing or stopping any relay', async t => {
+  const { controller, child, stops, result } = handshake(t)
   controller.abort()
   await assert.rejects(result, /launch/)
   assert.ok(child.stdin.destroyed && child.stdout.destroyed)
@@ -37,7 +38,7 @@ test('abort before ready closes the pipes without committing or stopping any rel
 for (const event of ['abort', 'eof', 'timeout', 'wrong generation', 'inspection failed']) {
   test('after commit, stop only the intended idle generation on ' + event, async t => {
     if (event === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] })
-    const { controller, child, stops, relay, result, commit } = handshake()
+    const { controller, child, stops, relay, result, commit } = handshake(t)
     commit()
     switch (event) {
       case 'abort': controller.abort(); break
@@ -54,10 +55,32 @@ for (const event of ['abort', 'eof', 'timeout', 'wrong generation', 'inspection 
   })
 }
 
-test('a matching acknowledgement and status leave the relay running', async () => {
-  const { child, stops, result, commit } = handshake()
+test('cancellation during inspection preserves an already active stream', async t => {
+  const { controller, child, relay, result, commit } = handshake(t)
+  relay.inspect = async () => {
+    controller.abort()
+    return { alias, generation, active: 1 }
+  }
+  relay.stop = async () => { throw new Error('active') }
+  commit()
+  child.stdout.write(generation + '\n')
+  await assert.rejects(result, { name: 'AbortError' })
+  assert.ok(child.stdin.writable)
+})
+
+test('worker shutdown closes the confirmed relay pipe and waits for its exit', async t => {
+  const { child, stops, result, commit } = handshake(t)
   commit()
   child.stdout.write(generation + '\n')
   assert.deepEqual(await result, { alias, generation, active: 0 })
+  assert.ok(child.stdin.writable)
+  assert.deepEqual(stops, [])
+  let closed = false
+  const shutdown = closeRelays().then(() => { closed = true })
+  assert.ok(child.stdin.writableEnded)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(closed, false)
+  child.emit('close')
+  await shutdown
   assert.deepEqual(stops, [])
 })

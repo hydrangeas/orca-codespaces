@@ -28,6 +28,7 @@ for (const reuse of ['','Shutdown','Available']) test('PR single action, reuse='
     assert.equal(view.valueOf({label:'検索'}),'')
     assert.ok(view.find({label:'maple'}))
     assert.ok(!JSON.stringify(view.persisted).includes(url))
+    assert.ok(JSON.stringify(view.tree()).includes(ja.installTools))
     assert.equal(calls.length,0)
     await view.press({text:reuse==='Available'?'接続':reuse?'再開して接続':'作成して接続'})
     assert.deepEqual(calls,['start'])
@@ -71,6 +72,7 @@ test('review inbox loads without provisioning and starts with one explicit press
   try {
     await view.press({text:'GitHub から取得'})
     await view.press({text:'自分へのレビュー依頼を取得'})
+    assert.ok(JSON.stringify(view.tree()).includes(ja.installTools))
     await view.press({text:'team/web#2 · 作成して接続'})
     assert.ok(view.find({text:'team/web#2'}))
     assert.ok(view.find({text:'切断'}))
@@ -136,6 +138,8 @@ for(const state of ['Shutdown','Available'])test('dedicated PR row connects dire
   try{
     await view.press({text:'GitHub から取得'})
     assert.ok(view.find({text:'team/web#7'}))
+    assert.ok(view.find({text:ja.risk+ja.installTools}))
+    assert.deepEqual(calls,[])
     assert.equal(view.find({text:'初回接続を確認'}),null)
     await view.press({text:state==='Shutdown'?'再開して接続':'接続'})
     assert.deepEqual(calls,[{mode:'start',account,url:'team/web#7',spaceId:87,resume:state==='Shutdown',confirmed:true}])

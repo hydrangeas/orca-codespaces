@@ -18,13 +18,19 @@ node --version
 
 ## Connect
 
-Enter `owner/repo` to find or create a Codespace. For fast connections, complete a standard SSH connection first. An unused relay exits after five minutes. Restore standard SSH settings before uninstalling.
+Enter `owner/repo` to find or create a Codespace. Refreshing the list and filling in a PR URL do not start SSH. For fast connections, complete a standard SSH connection first. The relay exits when the plugin worker stops or after five idle minutes.
 
 A workspace created from a PR task fills in its PR URL when focused. Otherwise, enter a PR URL or `owner/repo#number` for an open, same-repository PR in a Linux x64 Codespace.
 
-- Trust the PR and devcontainer before connecting. Setup runs code and installs Orca Server, Codex and Claude Code as needed.
-- Use a private device. Process arguments can expose pairing codes. Port registrations persist after disconnecting.
-- Save work and **Disconnect and stop** to avoid continued [Codespaces](https://github.com/codespaces) compute charges.
+- Trust the PR and devcontainer before connecting. Connecting runs a Python script over SSH as your Codespace user. It checks the checkout, installs Orca Server and missing Codex and Claude Code tools, and starts the server. Downloads from GitHub and npm are pinned by size and digest. The plugin verifies the server files before each launch.
+- Use a private device. The first connection pairs Orca with the server through a loopback tunnel. The Orca CLI takes the pairing code as a process argument. Pairing grants full access to the remote runtime and persists after disconnecting. Reconnecting rechecks the saved endpoint and uses the existing credentials without issuing a new code.
+- Disconnecting closes the tunnel and stops the server started by this session. Other processes and compute charges can continue. Save your work and use **Disconnect and stop** to stop the [Codespace](https://github.com/codespaces).
+
+## Before uninstalling
+
+1. For each connected PR Codespace, open **Connection details → Remove agent links**. Review the listed paths in `~/.local/bin` and confirm. This removes only unchanged links with a matching plugin installation record. Inspect older links manually. Packages in `~/.local/share/orca-pr-agents`, sign-ins and server data in `~/.cache/orca-pr-server` remain in the Codespace. Reconnecting may reinstall missing tools.
+2. Disconnect and remove the corresponding saved PR server in **Settings → Remote Orca Servers**. Stop the fast relay and restore standard SSH settings in the panel before removing the plugin.
+3. For retired hosts, remove their entries in Remote Hosts, matching `Include` lines in `~/.ssh/config`, and the corresponding `~/.ssh/orca-cs-<account>-<id>` files ending in `.conf`, `.known_hosts` or `.review_known_hosts`. Keep the shared `codespaces.auto` key. Leave `~/.ssh/.orca-relay-dir` in place while a relay is running.
 
 ## Delete
 

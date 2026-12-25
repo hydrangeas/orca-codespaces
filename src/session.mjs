@@ -1,11 +1,10 @@
 import { msg, prefixed, checkingTool, combine, preflightError, sessionError } from './messages.ts'
 import {unregister} from './unregister.mjs'
-import {openWorkspace,inspectLegacy,changeVisibility} from './desktop.mjs'
+import {validId,openWorkspace,inspectLegacy,changeVisibility} from './desktop.mjs'
 import {dedicatedTo,reviewKey} from './list.ts'
 import {writeFile,readFile} from 'node:fs/promises'
 import {cliCall} from './orca-cli.mjs'
 import {join,dirname} from 'node:path'
-import {deflateSync} from 'node:zlib'
 import {spawn} from 'node:child_process'
 import {createServer} from 'node:net'
 import {randomUUID} from 'node:crypto'
@@ -61,14 +60,60 @@ export function authStatus(auth) {
   return toolStatus(auth, ['in','out'])
 }
 
+function usesPort(entry,port){
+  return entry.endpoints?.some(({endpoint})=>{
+    // Other entries can use a trailing slash or another spelling of loopback.
+    const url=URL.parse(endpoint)
+    return url?.port===String(port)&&['127.0.0.1','localhost'].includes(url.hostname)
+  })
+}
+
+const revisionOf=entry=>entry.pairingRevision??entry.createdAt
+
 export function savedRegistration(list,label){
   const found=list.filter(e=>e.name===label)
   if(!found.length)return null
   const [entry]=found
-  const port=Number(/^ws:\/\/127\.0\.0\.1:(\d+)$/.exec(entry.endpoints?.[0]?.endpoint)?.[1])
-  if(found.length!==1||entry.endpoints?.length!==1||!port||port<1024||port>65535||
-     !/^[a-z0-9-]{8,80}$/i.test(entry.id))throw Error('registration')
-  return {id:entry.id,port}
+  const route=entry.endpoints?.[0]
+  const endpoint=route?.endpoint
+  const port=Number(/^ws:\/\/127\.0\.0\.1:([1-9]\d{3,4})$/.exec(endpoint)?.[1])
+  // A PR registration is a direct websocket. Never follow a managed or
+  // SSH-dependent environment, or use an ambiguous CLI selector.
+  if(found.length!==1||!Array.isArray(entry.endpoints)||entry.endpoints.length!==1||
+     typeof endpoint!=='string'||!port||port<1024||port>65535||
+     (route.kind!==undefined&&route.kind!=='websocket')||
+     entry.source||entry.orcadDeployment||entry.sshAccess||entry.pendingSshAccessOperation||entry.connectionDependency||
+     typeof entry.id!=='string'||!/^[a-z0-9][a-z0-9-]{7,79}$/i.test(entry.id)||
+     list.some(e=>e.name===entry.id||e!==entry&&(e.id===entry.id||usesPort(e,port))))
+    throw Error('registration')
+  return {id:entry.id,port,revision:revisionOf(entry)}
+}
+
+async function recheck(call,label,expected,port){
+  const {environments}=await call('environment','list')
+  try{
+    const fresh=savedRegistration(environments,label)
+    if(fresh?.id!==expected?.id||fresh?.revision!==expected?.revision||
+      (fresh?fresh.port!==port:environments.some(e=>usesPort(e,port))))throw Error('registration')
+  }catch{throw Object.assign(Error(),{userText:msg.unknownRegistration})}
+  return environments
+}
+
+async function rollbackPairing(call,{label,registration}){
+  if(!registration)throw Error('unconfirmed pairing')
+  const {id,port,revision}=registration
+  if(port!==undefined){
+    await recheck(call,label,registration,port)
+  }else{
+    // A malformed add reply can still identify a new pairing. Never connect
+    // through that route. Only undo it by an unambiguous, freshly listed ID.
+    const {environments}=await call('environment','list')
+    const matches=environments.filter(e=>e.id===id||e.name===label||e.name===id)
+    if(matches.length!==1||matches[0].id!==id||matches[0].name!==label||
+       (revision!==undefined&&revisionOf(matches[0])!==revision))throw Error('changed pairing')
+  }
+  const {removed}=await call('environment','rm','--environment',id)
+  if(removed?.id!==id||removed.name!==label)throw Error('unconfirmed removal')
 }
 
 async function freePort(preferred=0){
@@ -94,20 +139,24 @@ export async function pinHost(gh,paths,target){
   catch(e){if(e.code!=='EEXIST'||await readFile(file,'utf8')!==line)throw Error('changed host key')}
 }
 
-export function transportArgs(config,alias,root,space,pr,port){
+export function transportArgs(config,alias,root,space,pr,port,reuse=false){
   const lines=config.split('\n')
   const proxy=lines[4].trim().slice('ProxyCommand '.length)
   const key=lines[2].trim().slice('IdentityFile '.length).replaceAll('"','')
   const user=lines[1].trim().slice(5)
-  if (!/^\/workspaces\/[\w.-]+$/.test(root)||!/^orca-cs-\d+-\d+$/.test(alias)||
-      !/^[\w-]+$/.test(space)||!/^[0-9a-f]{40}$/.test(pr.sha)||!/^[-\w]+\/[\w.-]+$/.test(pr.repository)) throw Error('invalid')
-  const script=deflateSync(bootstrap).toString('base64')
+  if (!/^\/workspaces\/(?!\.{1,2}$)[\w.-]+$/.test(root)||!/^orca-cs-\d+-\d+$/.test(alias)||
+      !/^[\w-]+$/.test(space)||!/^[0-9a-f]{40}$/.test(pr.sha)||!/^[-\w]+\/[\w.-]+$/.test(pr.repository)||
+      root.toLowerCase()!=='/workspaces/'+pr.repository.split('/')[1].toLowerCase()||
+      !Number.isInteger(port)||port<1024||port>65535)throw Error('invalid')
+  // Send readable source over SSH stdin. Keep the command within Windows limits
+  // and leave the same channel open for verification and cancellation.
+  const runner='/bin/bash --noprofile --norc -c \'IFS= read -r -d "" script && exec python3 -I -u -c "$script" "$@"\' orca'
   return ['-F','none','-T','-o','BatchMode=yes','-o','ExitOnForwardFailure=yes','-o','ConnectTimeout=30',
     '-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-o','IdentitiesOnly=yes','-i',key,
-    '-o','GlobalKnownHostsFile=none','-o','UpdateHostKeys=no',
+    '-o','GlobalKnownHostsFile=none','-o','UpdateHostKeys=no','-o','ForwardAgent=no','-o','ForwardX11=no',
     '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=~/.ssh/'+alias+'.review_known_hosts',
     '-o','ProxyCommand='+proxy,'-L','127.0.0.1:'+port+':127.0.0.1:'+port,'--',user+'@'+alias,
-    "python3 -I -u -c 'import base64,zlib;exec(zlib.decompress(base64.b64decode(\""+script+"\")))' "+[root,space,pr.sha,pr.repository,port].join(' ')]
+    [runner,root,space,pr.sha,pr.repository,reuse?'reuse':'pair',port].join(' ')]
 }
 
 // Keep at most one partial JSON record. Pulling from stdout on demand also
@@ -137,6 +186,7 @@ async function* records(child){
 export function channel(ssh,args,onExit){
   const child=spawn(ssh,args,{env:cliEnv(),windowsHide:true,stdio:['pipe','pipe','ignore']})
   child.stdin.on('error',()=>{})
+  child.stdin.write(bootstrap+'\0')
   const it=records(child)
   const ping=setInterval(()=>child.stdin.write('ping\n'),20000)
   const closed=new Promise(resolve=>{
@@ -145,9 +195,10 @@ export function channel(ssh,args,onExit){
   })
   return {
     async read(check=false){
-      if(typeof check==='string'&&/^focus [0-9a-f-]{36}$/.test(check))child.stdin.write(check+'\n')
-      else if(check==='auth')child.stdin.write('auth\n')
-      else if(check)child.stdin.write('check\n')
+      if(check==='auth')child.stdin.write('auth\n')
+      else if(check==='unlink')child.stdin.write('unlink\n')
+      else if(check===true)child.stdin.write('check\n')
+      else if(check!==false)throw Error('unsupported request')
       let timer
       try{
         const line=await Promise.race([it.next(),new Promise((_,reject)=>{
@@ -170,22 +221,26 @@ export function channel(ssh,args,onExit){
 
 export async function register(call,code,label,root,check,remember,display=label,saved=null,rememberIdentity=()=>{}){
   const environment=saved?{id:saved.id,name:label}:(await call('environment','add','--name',label,'--pairing-code',code)).environment
-  if(!/^[a-z0-9-]{8,80}$/i.test(environment?.id)||environment.name!==label)throw Error('environment')
+  if(typeof environment?.id!=='string'||!/^[a-z0-9][a-z0-9-]{7,79}$/i.test(environment.id)||environment.name!==label)throw Error('environment')
   const id=environment.id
-  remember(id)
+  remember(id,environment)
   const remote=(...args)=>call(...args,'--environment',id)
   // Check the existing remote over Orca's authenticated transport before reuse.
   const repos=saved?(await remote('repo','list')).repos:[]
   if(!repos.some(r=>r.path===root))await remote('repo','add','--path',root)
-  const {worktrees}=await remote('worktree','ps')
-  const row=worktrees.find(w=>w.worktreeId===w.repoId+'::'+root)
-  if(!row)throw Error('workspace')
+  const {worktrees,truncated,totalCount}=await remote('worktree','ps')
+  const rows=worktrees.filter(w=>w.path===root)
+  const [row]=rows
+  if(truncated||totalCount>worktrees.length||rows.length!==1||!validId(row.repoId)||
+    row.hostId!=='local'||row.worktreeId!==row.repoId+'::'+root||
+    row.identity?.executionHostId!=='local'||!validId(row.identity.instanceId)||
+    row.identity.key!=='wt2:local:'+row.identity.instanceId)throw Error('workspace')
   const wt=['--worktree',row.worktreeId]
   await remote('worktree','set',...wt,'--display-name',display)
   await check()
   const result=await remote('worktree','activate',...wt)
   if(result.activated!==true||result.worktreeId!==row.worktreeId)throw Error('activation')
-  rememberIdentity(row.identity?.instanceId)
+  rememberIdentity(row.identity.instanceId)
   return row.repoId
 }
 
@@ -215,7 +270,8 @@ export function sessions(review, deps={}){
     job.controller.abort()
     job.closing=(async()=>{
       let warning=''
-      if(job.id&&!job.keep)try{await job.call('environment','rm','--environment',job.id)}catch{warning=msg.checkRegistration}
+      if(job.created)try{await rollbackPairing(job.call,job.created)}
+      catch{warning=msg.checkRegistration}
       await job.link?.close().catch(()=>{})
       if(shutdown){
         try{
@@ -291,17 +347,17 @@ export function sessions(review, deps={}){
       const label=job.alias+'-pr-'+pr.number
       step(msg.checkingRegistration)
       let saved
-      try{saved=savedRegistration(catalog.environments??[],label)}
+      try{saved=savedRegistration(catalog.environments,label)}
       catch{fail(msg.unknownRegistration)}
-      job.keep=!!saved
       const config=sshConfig(full,await gh(['codespace','ssh','--config','-c',name]),client.paths)
       step(msg.hostKey)
       try{await (deps.pin||pinHost)(gh,client.paths,full)}
       catch{fail(msg.hostKeyFailed)}
       const port=await freePort(saved?.port).catch(()=>fail(msg.portBusy))
+      if(!saved&&catalog.environments.some(e=>usesPort(e,port)))fail(msg.portBusy)
       if(!await matches(gh,account)||!same(await inspectPull(gh,url)))throw Error()
       step(msg.preparingServer)
-      job.link=(deps.channel||channel)(client.paths.ssh,transportArgs(config,hostAlias(full),root,name,pr,port),()=>{
+      job.link=(deps.channel||channel)(client.paths.ssh,transportArgs(config,hostAlias(full),root,name,pr,port,!!saved),()=>{
         if(job.state.phase==='ready'){
           job.lost=true
           void close(job,msg.disconnected).then(()=>{
@@ -321,9 +377,15 @@ export function sessions(review, deps={}){
         data=await job.link.read()
       }
       if(data.failed)fail(remoteFailure(data.failed))
-      const code=validateOffer(data,port,root)
-      step(msg.pairing)
-
+      if(saved&&(data.projectRoot!==root||data.pairingCode!==null))throw Error('reuse')
+      const code=saved?null:validateOffer(data,port,root)
+      step(msg.checkingRegistration)
+      // Provisioning may have taken minutes. Also recheck absence before
+      // pairing so a concurrently created entry is never silently replaced.
+      const environments=await recheck(job.call,label,saved,port)
+      step(saved?msg.reconnecting:msg.pairing)
+      // Even a missing or unreadable add result needs a registration warning.
+      if(!saved)job.created={label}
       job.repoId=await register((...args)=>{
         signal.throwIfAborted()
         return job.call(...args)
@@ -337,7 +399,19 @@ export function sessions(review, deps={}){
         if(checked.verified!==sha||!same(await inspectPull(gh,url))||!await matches(gh,account))
           fail(msg.prChanged)
         signal.throwIfAborted()
-      },id=>{job.id=id},'PR #'+pr.number+' · '+target.repo,saved,instance=>{job.instance=instance})
+        await recheck(job.call,label,saved??job.created.registration,port)
+      },(id,entry)=>{
+        if(!saved){
+          if(environments.some(e=>e.id===id||e.name===id)||id===label)fail(msg.unknownRegistration)
+          job.created.registration={id,revision:revisionOf(entry)}
+          let registration
+          try{registration=savedRegistration([...environments,entry],label)}
+          catch{fail(msg.unknownRegistration)}
+          if(registration.port!==port)fail(msg.unknownRegistration)
+          job.created.registration=registration
+        }
+        job.id=id
+      },'PR #'+pr.number+' · '+target.repo,saved,instance=>{job.instance=instance})
       job.root=root
       job.port=port
       job.display=display
@@ -346,9 +420,10 @@ export function sessions(review, deps={}){
         await deps.bound(account.id,input.workspaceId,job.pr,{space:target.id,repoId})
         signal.throwIfAborted()
       }
-      job.keep=true
+      job.created=null
       job.nextAuth=Date.now()+30000
       job.state={phase:'ready',auth:authStatus(data.auth),text:label,sha:sha.slice(0,8),agents:agentStatus(data.agents)}
+      if(Array.isArray(data.links))job.state.links=['codex','claude'].filter(tool=>data.links.includes(tool))
       if(deps.host){
         const live=()=>current===job&&job.state.phase==='ready'
         const warning=await selectDesktop(deps.host,job,live,true)
@@ -369,6 +444,19 @@ export function sessions(review, deps={}){
       if(!live()||job.editing)return {message:error}
       job.editing=true
       try{
+        if(input.action==='unlink'){
+          const links=job.state.links
+          if(input.confirmed!==true||!links?.length)return {message:error}
+          if(job.checking||job.focusing)return {message:msg.checking}
+          const result=await job.link.read('unlink').catch(()=>null)
+          if(!live())return {message:error}
+          job.state.links=[]
+          for(const tool of links){
+            job.state.agents[tool]='unknown'
+            job.state.auth[tool]='unknown'
+          }
+          return {message:result?.removed===true?msg.linksRemoved:msg.unlinkUnknown}
+        }
         if(input.action==='unregister'){
           const result=await unregister(job,input.token,live)
           return live()?{...result,items:[]}: {message:error}
@@ -388,7 +476,7 @@ export function sessions(review, deps={}){
     },
     async poll(){
       const job=current
-      if(job?.state.phase==='ready'&&!job.focusing&&!job.checking&&Date.now()>=job.nextAuth){
+      if(job?.state.phase==='ready'&&!job.focusing&&!job.editing&&!job.checking&&Date.now()>=job.nextAuth){
         job.checking=true
         await job.link.read('auth').then(data=>{
           if(job.state.phase==='ready')job.state.auth=authStatus(data.auth)
@@ -424,6 +512,12 @@ export function sessions(review, deps={}){
       if(input.spaceId)job.alias=hostAlias({account:input.account,id:input.spaceId})
       job.task=run(job,client,input)
       return read()
+    },
+    async dispose(){
+      const job=current
+      await this.stop()
+      await job?.task
+      await job?.closing
     },
     async stop(){
       const job=current
