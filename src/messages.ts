@@ -98,6 +98,17 @@ export const msg = {
     'GitHub declined the request. Check your permissions, quota, and organization settings.',
     'GitHub が作成を拒否しました。権限、利用枠、組織の設定を確認してください。'),
 
+  // delete.ts
+  deleteConnected: pair(
+    'Disconnect and stop any relay for this Codespace before deleting it.',
+    'この Codespace の接続を解除し、リレーを停止してから削除してください。'),
+  deleteChanged: pair(
+    'The Codespace changed. Review its current status before deleting.',
+    'Codespace の状態が変わりました。削除前にもう一度確認してください。'),
+  deleteFailed: pair(
+    'Could not delete the Codespace. Check your connection and try again.',
+    'Codespace を削除できませんでした。接続を確認して再試行してください。'),
+
   // connection.ts
   accountOrSpaceChanged: pair(
     'The account or Codespace changed. Check the account and list again.',

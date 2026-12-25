@@ -26,7 +26,7 @@ const messages = new Map([
   ['Incomplete list', msg.ghCount],
 ])
 
-function explain(cause: unknown, fallback: Message): Message {
+export function explain(cause: unknown, fallback: Message): Message {
   const code = cause instanceof Error ? cause.message : ''
   return messages.get(code === 'HTTP_429' ? 'RATE_LIMIT' : code) ?? fallback
 }

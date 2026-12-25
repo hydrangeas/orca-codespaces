@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import { execPath, ppid, versions } from 'node:process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { cliEnv, locate, runFile } from './windows.mjs'
+import { cliEnv, localPaths, locate, runFile } from './windows.mjs'
 
 const relay = fileURLToPath(new URL('../relay/cli.mjs', import.meta.url))
 const aliasPattern = /^orca-cs-[1-9]\d{0,15}-[1-9]\d{0,15}$/
@@ -192,6 +192,20 @@ export async function inspect(signal) {
   if (!aliasPattern.test(alias) || !generationPattern.test(generation) ||
       !Number.isSafeInteger(active) || active < 0) throw new Error('status')
   return { alias, generation, active }
+}
+
+// A standard connection does not require a standalone Node runtime. Without
+// a published relay address there is no local relay to protect from deletion.
+export async function relayAlias(signal) {
+  const local = localPaths()
+  if (local) {
+    try { await lstat(join(dirname(local.key), '.orca-relay-dir')) }
+    catch (error) {
+      if (error.code === 'ENOENT') return
+      throw error
+    }
+  }
+  return (await inspect(signal))?.alias
 }
 
 export async function stop(generation, signal, onlyIdle = false) {

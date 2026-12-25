@@ -5,6 +5,7 @@ import {
 } from 'orca'
 import { commandText, type CopyRequest } from './commands'
 import { hostAlias, type Target, type Request } from './connection'
+import type { DeleteTarget } from './delete'
 import type { Diagnostic } from './github'
 import type { FastRequest, Overview } from './fast'
 import { counts, reviewKey, groups, hasRepository, repositoryKey, localTime, sameRows, sameSpace, rows, type Filter, type Snapshot } from './list'
@@ -78,7 +79,9 @@ const switching = atom('')
 const failure = atom('')
 const stale = atom(false)
 const pending = atom<{ alias: string, label: string } | null>(null)
-const busy = derived(() => !!read(pending) || read(loading))
+type Deletion = { target: DeleteTarget, mode: 'preview' | 'delete' | 'check', error?: string, warning?: string }
+const deletion = atom<Deletion | null>(null)
+const busy = derived(() => !!read(pending) || read(loading) || !!read(deletion))
 // Only deadlines survive a remount. A saved value can suppress a button, never start a host.
 const createUntil = atom<Record<string, number>>('createUntil', {}, remember)
 const submitted = atom<Record<string, number>>('resumeUntil', {}, remember)
@@ -122,6 +125,7 @@ function clearList() {
 }
 
 function clearAction() {
+  set(deletion, null)
   set(consent, null)
   set(notice, null)
   set(copied, '')
@@ -441,6 +445,109 @@ function confirmation(alias: string) {
   </Stack>
 }
 
+function trash(space: SpaceRow, account: Diagnostic['account'], blocked: boolean, choice?: Deletion) {
+  const { id, name, owner, repo, branch, state } = space
+  const target = { id, name, owner, repo, branch, state, account }
+  // Keep this button mounted and focusable while its confirmation opens.
+  return <IconButton icon="delete" size="xs" variant="ghost" label={t.deleteLabel(name)}
+    disabled={blocked && !choice} onPress={() => {
+      if (choice) {
+        if (!read(pending) && read(deletion) === choice) clearAction()
+      } else if (!blocked && !read(busy)) return removeSpace({ target, mode: 'preview' })
+    }} />
+}
+
+async function removeSpace(choice: Deletion) {
+  if (read(pending) || read(loading) || (read(deletion) && read(deletion) !== choice)) return
+  const info = read(diagnostic)
+  const { target, mode } = choice
+  if (!info || info.account.id !== target.account.id || read(stale) || read(switching)) return
+  const version = ++generation
+  clearAction()
+  set(pending, { alias: 'delete', label: t.deleting })
+  set(deletion, { target, mode })
+  const finish = (data: Snapshot) => {
+    set(pending, null)
+    set(deletion, null)
+    applyList(data, info)
+    lastCheck = Date.now()
+    nextCheck = 0
+  }
+  let retry = mode
+  try {
+    // A remounted panel must fetch a new list if a delete was in flight.
+    if (mode === 'delete') set(preview, null)
+    if (mode !== 'check') {
+      const result = await plugin.request('github.delete', mode === 'preview'
+        ? { mode, target } : { mode, target, confirmed: true }, { timeoutMs: 115000 })
+      if (version !== generation) return
+      if (result.status === 'error') {
+        set(deletion, { target, mode, error: result.message[language] })
+        return
+      }
+      if (result.status === 'preview') {
+        set(deletion, { target: result.target, mode: 'delete', warning: result.message?.[language] })
+        return
+      }
+      if (result.status === 'absent') return finish(result.snapshot)
+    }
+    // Accepted deletes can remain visible for a while. Even with auto-check
+    // off, retry only the complete listing, never the successful DELETE.
+    retry = 'check'
+    const until = Date.now() + transitionWindow
+    set(deletion, { target, mode: retry })
+    while (version === generation) {
+      const result = await plugin.request('github.list', target.account, { timeoutMs: 55000 })
+      if (version !== generation) return
+      if ('error' in result) {
+        set(deletion, { target, mode: retry, error: result.error[language] })
+        return
+      }
+      if (!result.value.spaces.some(s => s.id === target.id)) return finish(result.value)
+      if (Date.now() >= until) {
+        set(deletion, { target, mode: retry, error: t.deleteWaiting })
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 2500))
+    }
+  } catch {
+    if (version === generation) set(deletion, { target, mode: retry, error: t.actionUnknown })
+  } finally {
+    if (version === generation) set(pending, null)
+  }
+}
+
+function gitLosses({ uncommitted, unpushed }: DeleteTarget) {
+  if (uncommitted && unpushed) return [t.deleteBoth]
+  if (uncommitted === undefined && unpushed === undefined) return [t.deleteUnknown]
+  const losses = []
+  if (uncommitted !== false) losses.push(uncommitted ? t.deleteUncommitted : t.deleteUnknownChanges)
+  if (unpushed !== false) losses.push(unpushed ? t.deleteUnpushed : t.deleteUnknownCommits)
+  return losses
+}
+
+function deleteConfirmation(choice: Deletion) {
+  const { target, mode, error, warning } = choice
+  const waiting = !!read(pending)
+  if (mode === 'preview' && waiting) return <Spinner label={t.checking + '…'} />
+  const label = waiting ? t.deleting : mode === 'check' ? t.retryStatus : error ? t.tryAgain : t.deleteAction
+  return <Box key={'delete-' + target.id} gap="sm" padding="sm" radius="md" border background="card">
+    <Text weight="semibold">{t.deleteTitle}</Text>
+    <Stack gap="xs">
+      <Text size="xs">{target.name}</Text>
+      {gitLosses(target).map(loss => <Text key={loss} size="xs" tone="danger">{loss}</Text>)}
+      <Text size="xs" tone="danger">{t.deleteLocal}</Text>
+      <Text size="xs">{target.state === 'Available' ? t.deleteRunning : t.deletePermanent}</Text>
+      {(error || warning) && <Text size="xs" tone="warning">{error || warning}</Text>}
+    </Stack>
+    <Row gap="xs" wrap>
+      <Button size="xs" variant="ghost" disabled={waiting} onPress={clearAction}>{t.cancel}</Button>
+      <Button size="xs" variant="solid" tone={mode === 'delete' || waiting ? 'danger' : 'neutral'}
+        disabled={waiting} onPress={() => read(deletion) === choice && removeSpace(choice)}>{label}</Button>
+    </Row>
+  </Box>
+}
+
 function normal(target: Target, resume: boolean) {
   const alias = hostAlias(target)
   confirm(alias, resume ? t.confirmResume : t.configure,
@@ -567,6 +674,8 @@ function actions(space: SpaceRow, info: Diagnostic) {
       <Text size="xs" muted>{t.relayCost}</Text>
     </Stack>
   }
+  const removing = read(deletion)
+  const choice = removing?.target.id === id ? removing : undefined
   const expanded = read(details)
   const toggle = <Button size="xs" variant="ghost" icon={expanded ? 'collapse' : 'expand'}
     tooltip={expanded ? t.collapse : t.expand} onPress={() => set(details, !expanded)}>{t.details}</Button>
@@ -574,12 +683,16 @@ function actions(space: SpaceRow, info: Diagnostic) {
   const compact = !ready && !read(submitted)[alias] && !read(consent) &&
     (state === 'Shutdown' || (state === 'Available' && status && info.ssh && !configured))
   return <Box gap="sm" padding="sm" radius="md" background="muted">
-    {warnings(space)}
-    {space.display && <Text size="xs" muted>{space.name}</Text>}
-    <Text size="xs">{owner}/{repo} · {branch}</Text>
-    {compact ? <Row align="center" gap="xs" wrap>{primary}{toggle}</Row> : primary}
+    {!choice && warnings(space)}
+    {!choice && space.display && <Text size="xs" muted>{space.name}</Text>}
+    <Text size="xs">{owner}/{repo} · {choice?.target.branch ?? branch}</Text>
+    {!compact && primary}
+    <Box direction="row" align="center" justify="between" gap="xs">
+      <Row align="center" gap="xs" wrap>{compact && primary}{toggle}</Row>
+      {!ready && trash(space, info.account, blocked, choice)}
+    </Box>
+    {choice && deleteConfirmation(choice)}
     {feedback(alias)}
-    {!compact && toggle}
     {expanded && <Stack gap="sm">
       <Separator />
       {space.state === 'Shutdown' && <Text size="xs" muted>{t.deletion(localTime(space.expiresAt, true, t.notFetched))}</Text>}
@@ -598,7 +711,8 @@ function warnings(space: SpaceRow) {
 }
 
 function spaceRow(space: SpaceRow, open?: Diagnostic, active = false, waiting = false, disabled = false) {
-  const state = waiting ? t.resumeRequested : stateLabel(space.state)
+  const removing = open && read(deletion)
+  const state = waiting ? t.resumeRequested : stateLabel(removing?.target.id === space.id ? removing.target.state : space.state)
   const description = [active && t.relaying, state, !open && space.repo, space.pr && '#' + space.pr, !open && branchLabel(space.branch)]
     .filter(Boolean).join(' · ')
   return <Stack key={space.id} gap="none">
@@ -617,7 +731,7 @@ function isReviewRow(item: Item, reviews: Reviews) {
 
 type LayoutState = {
   term: string, mode: Filter, page: number, inline: string, account: Diagnostic['account'],
-  disabled: boolean, blocked: boolean, connected: boolean, ready: boolean, pinned?: Item, requests?: string[]
+  deletion: Deletion | null, disabled: boolean, blocked: boolean, connected: boolean, ready: boolean, pinned?: Item, requests?: string[]
 }
 
 // Bound the native view tree, not the search, PR matching or status totals.
@@ -1043,6 +1157,8 @@ const renderedReviews = new WeakMap<Item, {
 
 function cachedReviewRow(item: Item, ref: string, duplicate: boolean, enabled: boolean, state: LayoutState) {
   const { account, blocked } = state
+  if (state.deletion?.target.id === item.id)
+    return reviewRow(item, ref, duplicate, enabled, blocked, account, state.deletion)
   const cached = renderedReviews.get(item)
   if (cached && cached.duplicate === duplicate && cached.enabled === enabled && cached.blocked === blocked &&
       cached.account.id === account.id && cached.account.login === account.login) return cached.row
@@ -1052,18 +1168,22 @@ function cachedReviewRow(item: Item, ref: string, duplicate: boolean, enabled: b
 }
 
 function reviewRow(item: Item, ref: string, duplicate: boolean, enabled: boolean,
-  blocked: boolean, account: Diagnostic['account']) {
+  blocked: boolean, account: Diagnostic['account'], choice?: Deletion) {
+  const current = choice?.target ?? item
   return <Box key={item.id} gap="xs" paddingY="xs">
-    <Box direction="row" align="center" gap="sm" wrap>
-      <Box grow width={134} gap="xs">
-        <Text weight="semibold">{ref}</Text>
-        <Text size="xs" muted truncate>{stateLabel(item.state)} · {branchLabel(item.branch)}</Text>
+    <Box direction="row" align="center" gap="xs">
+      <Box grow width={0} direction="row" align="center" gap="sm" wrap>
+        <Box grow width={134} gap="xs">
+          <Text weight="semibold">{ref}</Text>
+          <Text size="xs" muted truncate>{stateLabel(current.state)} · {branchLabel(current.branch)}</Text>
+        </Box>
+        {enabled && <Button size="xs" icon="plug" disabled={blocked} tooltip={item.name + ' · ' + branchLabel(current.branch)}
+          onPress={() => startReview(account, ref, item)}>{current.state === 'Shutdown' ? t.resumeConnect : t.connect}</Button>}
       </Box>
-      {enabled && <Button size="xs" icon="plug" disabled={blocked} tooltip={item.name + ' · ' + branchLabel(item.branch)}
-        onPress={() => startReview(account, ref, item)}>{item.state === 'Shutdown' ? t.resumeConnect : t.connect}</Button>}
+      {trash(item, account, blocked, choice)}
     </Box>
-    {(!item.dedicated || duplicate) && <Text size="xs" muted>{item.name}</Text>}
-    {warnings(item)}
+    {!choice && (!item.dedicated || duplicate) && <Text size="xs" muted>{item.name}</Text>}
+    {choice ? deleteConfirmation(choice) : warnings(item)}
     {duplicate && <Text size="xs" tone="warning">{t.duplicatePr}</Text>}
   </Box>
 }
@@ -1078,13 +1198,15 @@ function createLayout(items: Item[], reviews: Reviews, totals: ReturnType<typeof
     const connected = active()
     const ready = read(session).phase === 'ready'
     const currentPage = read(page)
+    const removing = read(deletion)
     const cached = layouts.get(blocked)
     const state = cached?.state
     if (cached && state && state.term === term && state.mode === mode && state.page === currentPage && state.inline === inline &&
-        state.disabled === disabled && state.connected === connected && state.ready === ready && state.pinned === pinned && state.requests === requests &&
+        state.deletion === removing && state.disabled === disabled && state.connected === connected &&
+        state.ready === ready && state.pinned === pinned && state.requests === requests &&
         state.account.id === account.id && state.account.login === account.login) return cached
     const layout = groupRows(items, reviews, totals, {
-      term, mode, page: currentPage, inline, account, disabled, blocked, connected, ready, pinned, requests
+      term, mode, page: currentPage, inline, account, deletion: removing, disabled, blocked, connected, ready, pinned, requests
     })
     layouts.set(blocked, layout)
     return layout

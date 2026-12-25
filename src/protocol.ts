@@ -30,6 +30,7 @@ declare module 'orca' {
       input: import('./provision').Provision
       output: { status: 'submitted' | 'unknown' } | { status: 'error', message: Message }
     }
+    'github.delete': { input: import('./delete').DeleteRequest, output: import('./delete').DeleteResult }
     'github.connect': { input: import('./connection').Request, output: import('./connection').Outcome }
   }
 }

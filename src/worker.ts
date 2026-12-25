@@ -6,6 +6,8 @@ import { reviewHandler, requestedReviews } from "./review"
 import { provisionHandler } from './provision'
 import { fastHandler, overview } from './fast'
 import { operationGuard, perform } from './connection'
+import { deleteSpace } from './delete'
+import { relayAlias } from './tunnel.mjs'
 import { commandText } from './commands'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { diagnose, listSpaces } from './github'
@@ -44,6 +46,15 @@ export default function activate(api: OrcaWorkerApi): void {
     const client = localClient(signal)
     if (client.error !== undefined) return { status: 'error' as const, message: client.error }
     return provision(client.run, input, signal)
+  })
+  const remove = guard(deleteSpace)
+  api.panels.handle('github.delete', (input, { signal }) => {
+    const client = localClient(signal)
+    if (client.error !== undefined) return { status: 'error' as const, message: client.error }
+    return remove(client.run, input, signal, alias => {
+      const live = flow.read()
+      return live.alias === alias || (live.phase === 'busy' && !live.alias)
+    }, relayAlias)
   })
   const connect = guard(perform)
   const manage = guard(fastHandler())
