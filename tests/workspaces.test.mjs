@@ -18,7 +18,7 @@ function fixture() {
     const rows = list.workspaces.filter(w => w.hostId === (remote ? 'runtime:server-1' : 'local'))
     return { truncated: false, worktrees: rows.map(w => ({
       repoId: w.projectId, path: w.path, hostId: 'local',
-      linkedWorkItem: { provider: 'github', type: 'pr', url: w.url }
+      linkedWorkItem: w.url ? { provider: 'github', type: 'pr', url: w.url } : null
     })) }
   }
   const start = () => workspaceTracker({ storage, host }, run)
@@ -50,6 +50,42 @@ test('queued removals survive a worker restart, serialize and stay dismissed', a
   assert.deepEqual(await next.scan(18), [])
 })
 
+for (const truncated of [false, true]) test('binding after a PR link without a focus change, truncated=' + truncated, async () => {
+  const { start, add, list } = fixture()
+  const tracker = start()
+  const binding = { space: 2, repoId: 11 }
+  add('a')
+  const row = list.workspaces[0]
+  const url = row.url
+  row.url = null
+  await tracker.scan(17)
+  row.url = url
+  list.truncated = truncated
+  await tracker.bind(17, 'a', 'team/web#4', binding)
+  list.truncated = false
+  list.workspaces = []
+  await start().removed('a')
+  const pending = await start().scan(17)
+  assert.deepEqual(pending.map(p => p.binding), truncated ? [] : [binding])
+})
+
+test('the last workspace inherits the verified binding across hosts and worker restarts', async () => {
+  const { start, add, list } = fixture()
+  const binding = { space: 2, repoId: 11 }
+  add('a')
+  add('b', true)
+  await start().scan(17)
+  await start().bind(17, 'a', 'team/web#4', binding)
+  list.workspaces.shift()
+  await start().removed('a')
+  assert.deepEqual(await start().scan(17), [])
+  list.workspaces = []
+  await start().removed('b')
+  assert.deepEqual(await start().scan(17), [
+    { id: 'b', host: 'runtime:server-1', ref: 'team/web#4', binding }
+  ])
+})
+
 test('another workspace on any host suppresses cleanup, including after preview', async () => {
   const { start, add, list } = fixture()
   const tracker = start()
@@ -57,13 +93,13 @@ test('another workspace on any host suppresses cleanup, including after preview'
   add('b', true)
   await tracker.scan(17)
   await tracker.bind(17, 'a', 'team/web#4', { space: 2, repoId: 11 })
-  await tracker.bind(17, 'b', 'team/web#4', { space: 2, repoId: 11 })
+  await tracker.bind(17, 'b', 'team/web#4', { space: 3, repoId: 11 })
   list.workspaces.shift()
   await tracker.removed('a')
   assert.deepEqual(await tracker.scan(), [])
   list.workspaces = []
   await tracker.removed('b')
-  assert.deepEqual((await tracker.scan()).map(p => p.id), ['b'])
+  assert.deepEqual((await tracker.scan()).map(p => [p.id, p.binding.space]), [['b', 3]])
   add('replacement')
   assert.deepEqual(await tracker.scan(), [])
 })

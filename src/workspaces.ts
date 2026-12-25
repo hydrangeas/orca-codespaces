@@ -79,8 +79,16 @@ export function workspaceTracker(api: Api, run: (...args: string[]) => Promise<P
         } else links.push(link)
       }
       state.links = links
-      state.pending = state.pending.filter((p, i, all) => !ids.has(p.id) &&
-        !links.some(l => l.ref === p.ref) && all.findIndex(l => l.ref === p.ref) === i)
+      state.pending = state.pending.filter((p, i, all) => {
+        if (ids.has(p.id)) return false
+        const survivor = links.find(l => l.ref === p.ref)
+        if (survivor) {
+          // Carry the verified IDs until the last workspace goes away.
+          survivor.binding ??= p.binding
+          return false
+        }
+        return all.findIndex(l => l.ref === p.ref) === i
+      })
       if (JSON.stringify(state) !== before) await api.storage.set(key, state)
       return state.pending
     })
@@ -92,8 +100,15 @@ export function workspaceTracker(api: Api, run: (...args: string[]) => Promise<P
     // while its originating workspace still has the matching PR link.
     bind: (account: number, id: string, ref: string, binding: Binding) => update(async state => {
       if (!state || state.account !== account) return
-      const link = state.links.find(l => l.id === id && l.ref === ref)
-      if (!link) return
+      let link = state.links.find(l => l.id === id && l.ref === ref)
+      if (!link) {
+        // Linking a PR to the focused worktree need not change focus.
+        const current = await inventory(api, run)
+        link = current?.links.find(l => l.id === id && l.ref === ref)
+        if (!link) return
+        state.links = state.links.filter(l => l.id !== id)
+        state.links.push(link)
+      }
       link.binding = binding
       await api.storage.set(key, state)
     }),

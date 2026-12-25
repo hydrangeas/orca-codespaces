@@ -89,12 +89,12 @@ export default function activate(api: OrcaWorkerApi): void {
         continue
       }
       const offer = { id, ref, repoId: binding.repoId }
-      const preview = await remove(client.run, { target: { ...space, account }, mode: 'preview', offer },
+      // Background reads must not take the guard used by explicit actions.
+      const preview = await deleteSpace(client.run, { target: { ...space, account }, mode: 'preview', offer },
         signal, flow.read, relayAlias)
       if (preview.status === 'preview')
         return { offer, target: preview.target }
-      if (preview.status === 'absent' || (preview.status === 'error' && preview.message === msg.deleteConnected))
-        await tracker.dismiss(id)
+      if (preview.status === 'absent') await tracker.dismiss(id)
     }
     return null
   })

@@ -307,12 +307,12 @@ async function checkOffers() {
 
 async function closeDeletion(choice: Deletion) {
   if (read(pending) || read(deletion) !== choice) return
-  if (choice.offer && choice.mode !== 'check') {
+  if (choice.offer && choice.mode !== 'check' && !choice.unconfirmed) {
     set(pending, { alias: 'dismiss', label: t.keep })
     try {
       await plugin.request('workspace.dismiss', choice.offer.id)
     } catch {
-      set(deletion, { ...choice, warning: t.keepFailed })
+      set(deletion, { ...choice, error: undefined, warning: t.keepFailed })
       return
     } finally {
       set(pending, null)
@@ -651,6 +651,7 @@ async function manage(alias: string, request: FastRequest | Request) {
   } else if (result.status === 'prepared') {
     set(notice, { alias, text: t.configured })
   } else if (result.status === 'idle') {
+    if ('generation' in request && request.generation) offersDue = true
     set(notice, { alias, text: result.restored ? t.restored : t.relayStopped })
   } else if (result.session.alias !== alias) {
     set(notice, { alias, text: t.stopOther })

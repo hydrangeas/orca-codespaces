@@ -410,16 +410,49 @@ test('a live removal requires explicit Delete and retains the workspace identity
   } finally { await view.unmount() }
 })
 
-test('failed Keep never turns the destructive action into a retry for Keep', async () => {
+test('Close after an unknown deletion rechecks the offer without dismissing or resending DELETE', async () => {
+  let dismissed = 0
+  let deletes = 0
+  let checks = 0
+  const host = mockHost({ requests: { ...requests,
+    'workspace.offer': () => {
+      checks++
+      return dismissed ? null : {
+        offer: { id: 'removed', ref: 'orchard/api#24', repoId: 11 }, target: { ...value.spaces[0], account }
+      }
+    },
+    'workspace.dismiss': () => { dismissed++; return true },
+    'github.delete': () => { deletes++; return { status: 'unknown' } }
+  } })
+  const view = await mount(panel, { host, locale: 'en' })
+  try {
+    await view.press({ text: en.fetch })
+    await view.press({ text: en.deleteAction })
+    assert.ok(view.find({ text: en.deleteUnconfirmed }))
+    await view.press({ text: en.close })
+    assert.equal(dismissed, 0)
+    assert.equal(deletes, 1)
+    assert.equal(checks, 2)
+    assert.ok(view.find({ text: en.workspaceDeleted }))
+  } finally { await view.unmount() }
+})
+
+for (const denied of [false, true]) test('failed Keep shows its own error and keeps Delete explicit, denied=' + denied, async () => {
   const host = mockHost({ requests: { ...requests,
     'workspace.offer': () => ({
       offer: { id: 'removed', ref: 'orchard/api#24', repoId: 11 }, target: { ...value.spaces[0], account }
     }),
+    'github.delete': () => ({ status: 'error', message: msg.ghForbidden }),
     'workspace.dismiss': () => { throw Error('storage unavailable') }
   } })
   const view = await mount(panel, { host, locale: 'en', persisted: { plugin: { accountId: 17 } } })
   try {
+    if (denied) {
+      await view.press({ text: en.deleteAction })
+      assert.ok(view.find({ text: msg.ghForbidden.en }))
+    }
     await view.press({ text: en.keep })
+    assert.equal(view.find({ text: msg.ghForbidden.en }), null)
     assert.ok(view.find({ text: en.keepFailed }))
     assert.ok(view.find({ text: en.keep }))
     assert.ok(view.find({ text: en.deleteAction }))
