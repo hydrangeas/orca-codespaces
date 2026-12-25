@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "codespaces",
   "name": "Codespaces",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Unofficial GitHub Codespaces plugin. Find, create, or resume Codespaces and connect from review requests or PR URLs. Codex and Claude Code are installed automatically in PR Codespaces.",
   "license": "MIT",
   "cover": { "path": "images/cover.png", "alt": "Codespaces for Orca with an open pull request in the sidebar" },
