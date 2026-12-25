@@ -68,6 +68,8 @@ function usesPort(entry,port){
   })
 }
 
+const revisionOf=entry=>entry.pairingRevision??entry.createdAt
+
 export function savedRegistration(list,label){
   const found=list.filter(e=>e.name===label)
   if(!found.length)return null
@@ -84,7 +86,7 @@ export function savedRegistration(list,label){
      typeof entry.id!=='string'||!/^[a-z0-9][a-z0-9-]{7,79}$/i.test(entry.id)||
      list.some(e=>e.name===entry.id||e!==entry&&(e.id===entry.id||usesPort(e,port))))
     throw Error('registration')
-  return {id:entry.id,port,revision:entry.pairingRevision??entry.createdAt}
+  return {id:entry.id,port,revision:revisionOf(entry)}
 }
 
 async function recheck(call,label,expected,port){
@@ -95,6 +97,23 @@ async function recheck(call,label,expected,port){
       (fresh?fresh.port!==port:environments.some(e=>usesPort(e,port))))throw Error('registration')
   }catch{throw Object.assign(Error(),{userText:msg.unknownRegistration})}
   return environments
+}
+
+async function rollbackPairing(call,{label,registration}){
+  if(!registration)throw Error('unconfirmed pairing')
+  const {id,port,revision}=registration
+  if(port!==undefined){
+    await recheck(call,label,registration,port)
+  }else{
+    // A malformed add reply can still identify a new pairing. Never connect
+    // through that route. Only undo it by an unambiguous, freshly listed ID.
+    const {environments}=await call('environment','list')
+    const matches=environments.filter(e=>e.id===id||e.name===label||e.name===id)
+    if(matches.length!==1||matches[0].id!==id||matches[0].name!==label||
+       (revision!==undefined&&revisionOf(matches[0])!==revision))throw Error('changed pairing')
+  }
+  const {removed}=await call('environment','rm','--environment',id)
+  if(removed?.id!==id||removed.name!==label)throw Error('unconfirmed removal')
 }
 
 async function freePort(preferred=0){
@@ -251,11 +270,8 @@ export function sessions(review, deps={}){
     job.controller.abort()
     job.closing=(async()=>{
       let warning=''
-      if(job.created)try{
-        const {label,registration}=job.created
-        await recheck(job.call,label,registration,registration.port)
-        await job.call('environment','rm','--environment',registration.id)
-      }catch{warning=msg.checkRegistration}
+      if(job.created)try{await rollbackPairing(job.call,job.created)}
+      catch{warning=msg.checkRegistration}
       await job.link?.close().catch(()=>{})
       if(shutdown){
         try{
@@ -368,6 +384,8 @@ export function sessions(review, deps={}){
       // pairing so a concurrently created entry is never silently replaced.
       const environments=await recheck(job.call,label,saved,port)
       step(saved?msg.reconnecting:msg.pairing)
+      // Even a missing or unreadable add result needs a registration warning.
+      if(!saved)job.created={label}
       job.repoId=await register((...args)=>{
         signal.throwIfAborted()
         return job.call(...args)
@@ -384,9 +402,13 @@ export function sessions(review, deps={}){
         await recheck(job.call,label,saved??job.created.registration,port)
       },(id,entry)=>{
         if(!saved){
-          const registration=savedRegistration([...environments,entry],label)
+          if(environments.some(e=>e.id===id||e.name===id)||id===label)fail(msg.unknownRegistration)
+          job.created.registration={id,revision:revisionOf(entry)}
+          let registration
+          try{registration=savedRegistration([...environments,entry],label)}
+          catch{fail(msg.unknownRegistration)}
           if(registration.port!==port)fail(msg.unknownRegistration)
-          job.created={label,registration}
+          job.created.registration=registration
         }
         job.id=id
       },'PR #'+pr.number+' · '+target.repo,saved,instance=>{job.instance=instance})

@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {sessions,pinHost,validateOffer,register,transportArgs,savedRegistration} from '../src/session.mjs'
 import {reviewHandler} from '../src/review.ts'
+import {msg} from '../src/messages.ts'
 
 const account={login:'me',id:7}, sha='a'.repeat(40), url='team/app#42'
 const root='/workspaces/App'
@@ -34,9 +35,39 @@ test('host key pinned once, mismatch cannot overwrite',async()=>{
   }finally{await rm(dir,{recursive:true,force:true})}
 })
 const existing=['saved','removed','replaced','changed-port','changed-revision','late-change','unexpected-offer','saved-mismatch']
-for(const mode of [...existing,'create','resume','reuse','shutdown','switched','external','lost','desktop',
+// These add replies identify the new pairing but are unsafe for connecting.
+// The list can either repeat the malformed route or return the correct one.
+const badRoutes={
+  'add missing endpoints':e=>({...e,endpoints:undefined}),
+  'add wrong port':e=>{
+    const port=e.endpoints[0].endpoint.endsWith(':39585')?39586:39585
+    return {...e,endpoints:[{endpoint:'ws://127.0.0.1:'+port}]}
+  },
+  'add SSH route':e=>({...e,endpoints:[{...e.endpoints[0],kind:'ssh'}]}),
+  'add managed source':e=>({...e,source:'managed'}),
+  'add trailing slash':e=>({...e,endpoints:[{endpoint:e.endpoints[0].endpoint+'/'}]})
+}
+const uncertainAdds={
+  'add reply lost':{timeout:true},
+  'add missing ID':{reply:{id:undefined}},
+  'add invalid ID':{reply:{id:'--danger'}},
+  'add missing label':{reply:{name:undefined}},
+  'add wrong label':{reply:{name:'other'}},
+  'add replaced ID':{list:e=>[{...e,id:'bbbb-aaaa'}]},
+  'add changed revision':{list:e=>[{...e,pairingRevision:2}]},
+  'add duplicate label':{list:e=>[e,{...e,id:'bbbb-aaaa'}]},
+  'add duplicate ID':{list:e=>[e,{...e,name:'other'}]},
+  'add ambiguous selector':{list:e=>[e,{name:e.id,id:'bbbb-aaaa'}]},
+  'add preexisting ID':{before:true},
+  'add rollback list failed':{list:()=>{throw Error('timeout')}},
+  'add rollback failed':{rm:()=>{throw Error('timeout')}},
+  'add rollback wrong result':{rm:()=>({removed:{id:'bbbb-aaaa',name:'other'}})}
+}
+for(const mode of [...existing,...Object.keys(badRoutes),...Object.keys(uncertainAdds),'add valid recheck',
+  'create','resume','reuse','shutdown','switched','external','lost','desktop',
   'dispose','changed','mismatch','cancel','no-cli','appeared','rollback-changed','unlink-unknown'])test('review session '+mode,async()=>{
   const saved=existing.includes(mode)
+  const uncertain=uncertainAdds[mode]
   const mismatch=['mismatch','saved-mismatch','rollback-changed'].includes(mode)
   let state=mode==='create'?null:mode==='resume'?'Shutdown':'Available'
   const space={owner:account,id:17,name:'good-name',git_status:{ref:'feature'},display_name:'app-pr-42',repository:{id:11,owner:{login:'Team'},name:'App'}}
@@ -82,13 +113,25 @@ for(const mode of [...existing,'create','resume','reuse','shutdown','switched','
   },call:async(...a)=>{
     calls.push(a)
     if(mode==='no-cli')throw Error()
-    if(a[1]==='list'&&a[0]==='environment')return {environments:environment?[{...environment}]:[]}
+    if(a[1]==='list'&&a[0]==='environment'){
+      if(!environment)return {environments:uncertain?.before?[{id,name:'other'}]:[]}
+      return {environments:uncertain?.list?.(environment)??[{...environment}]}
+    }
     if(a[1]==='list')return {repos:[{path:root}]}
     if(a[1]==='add'&&a[0]==='environment'){
       const port=args.at(-1).split(' ').at(-1)
       assert.deepEqual(a,['environment','add','--name',label,'--pairing-code',offer(port).pairingCode])
       environment=entry(port)
+      if(uncertain?.timeout)throw Error('timeout')
+      if(badRoutes[mode])environment=badRoutes[mode](environment)
+      if(uncertain||mode==='add valid recheck')
+        return {environment:{...environment,endpoints:undefined,...uncertain?.reply}}
       return {environment}
+    }
+    if(a[1]==='rm'&&a[0]==='environment'){
+      if(uncertain?.rm)return uncertain.rm()
+      environment=null
+      return {removed:{id,name:label}}
     }
     if(a[1]==='activate')return {activated:true,worktreeId}
     if(a[1]==='ps')return {worktrees:[workspace]}
@@ -115,6 +158,16 @@ for(const mode of [...existing,'create','resume','reuse','shutdown','switched','
   }
   if(success)assert.deepEqual(flow.read().agents,{codex:'download',claude:'existing'})
   assert.equal(calls.some(a=>a[1]==='activate'),success)
+  if(badRoutes[mode]||uncertain||mode==='add valid recheck'){
+    assert.equal(closed,1)
+    assert.deepEqual(calls.filter(a=>a[0]!=='environment'),[])
+    assert.equal(calls.filter(a=>a[1]==='add').length,1)
+    const remove=!uncertain||!!uncertain.rm
+    assert.deepEqual(calls.filter(a=>a[1]==='rm'),remove?[['environment','rm','--environment',id]]:[])
+    if(remove)assert.deepEqual(calls[calls.findIndex(a=>a[1]==='rm')-1],['environment','list'])
+    for(const lang of ['en','ja'])
+      assert.equal(flow.read().text[lang].includes(msg.checkRegistration[lang]),!!uncertain)
+  }
   if(['removed','replaced','changed-port','changed-revision','appeared'].includes(mode)){
     assert.deepEqual(calls,[['environment','list'],['environment','list']])
     assert.equal(closed,1)

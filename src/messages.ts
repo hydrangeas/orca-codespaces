@@ -337,8 +337,8 @@ export const msg = {
     'Disconnecting',
     '接続を終了中'),
   checkRegistration: pair(
-    'Check the registration in Orca.',
-    'Orca への登録状態を確認してください。'),
+    'A new pairing may still grant full access. Check Remote Orca Servers in Orca settings.',
+    '新しいペアリングのフルアクセス権が残っている可能性があります。Orca の設定でリモートサーバーの登録状況を確認してください。'),
   checkingStop: pair(
     'Checking for shutdown',
     '停止を確認中'),
