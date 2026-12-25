@@ -157,3 +157,19 @@ test('preflight errors and explicit DELETE rejections retain their specific diag
     assert.deepEqual(gh.calls, [user, get, user, remove])
   }
 })
+
+test('workspace cleanup requires the same dedicated PR on preview and confirmation', async () => {
+  const offer = { id: 'removed', ref: 'team/app#7', repoId: 11 }
+  const original = { ...raw, repository: { ...raw.repository, id: 11 } }
+  for (const space of [original, { ...raw, display_name: 'app-pr-7' }, { ...original, display_name: 'app-pr-7', pulls_url: '/pulls/8' },
+    { ...original, display_name: 'app-pr-7', state: 'Deleting' }]) {
+    for (const mode of ['preview', 'delete']) {
+      const gh = fake(account, space, account, {})
+      assert.deepEqual(await gh.send({ ...request, mode, offer }), { status: 'error', message: msg.accountOrSpaceChanged })
+      assert.deepEqual(gh.calls, [user, get])
+    }
+  }
+  const gh = fake(account, { ...original, display_name: 'app-pr-7' }, account, {})
+  assert.equal((await gh.send({ ...request, offer })).status, 'submitted')
+  assert.deepEqual(gh.calls, [user, get, user, remove])
+})

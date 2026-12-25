@@ -2,6 +2,7 @@ export type Space = {
   id: number
   owner: string
   repo: string
+  repoId?: number
   name: string
   branch: string
   pr?: number
@@ -50,7 +51,7 @@ export function sameRows(a: Snapshot, b: Snapshot) {
 }
 
 export function sameSpace(x: Space, y: Space) {
-  return x.id === y.id && x.owner === y.owner && x.repo === y.repo && x.name === y.name &&
+  return x.id === y.id && x.owner === y.owner && x.repo === y.repo && x.repoId === y.repoId && x.name === y.name &&
     x.branch === y.branch && x.pr === y.pr && x.display === y.display && x.state === y.state &&
     x.unpushed === y.unpushed && x.uncommitted === y.uncommitted && x.expiresAt === y.expiresAt
 }
@@ -129,4 +130,11 @@ export function reviewKey(input: string) {
   const suffix = '-pr-' + number
   const name = repository.split('/')[1].replace(/[^a-z0-9-]/g, '-').slice(0, 48 - suffix.length)
   return { repository, number, display: name + suffix }
+}
+
+export function dedicatedTo(space: Space, ref: string) {
+  const pr = reviewKey(ref)
+  return !!pr && (space.owner + '/' + space.repo).toLowerCase() === pr.repository &&
+    space.display === pr.display && (space.pr === undefined || space.pr === pr.number) &&
+    space.state !== 'Deleted' && space.state !== 'Deleting'
 }

@@ -18,13 +18,13 @@ const refresh = { label: '更新' }
 const maple = { label: 'maple' }
 const details = { text: '詳細' }
 
-test('no requests on install, navigation persists across remount, forget removes opt-in', async () => {
+test('only Orca’s initial workspace context on install, navigation persists across remount, forget removes opt-in', async () => {
   const host = mockHost({ requests })
   const worker = await mountWorker(entry, { host })
   await worker.deactivate()
   let view = await mount(panel, { locale: 'ja-JP', host })
   try {
-    assert.deepEqual(host.calls, [])
+    assert.deepEqual(host.calls, [{ method: 'workspace.readContext', params: undefined }])
     await view.press(load)
     await view.type({ label: '検索' }, 'api')
     await view.select({ type: 'Tabs' }, 'running')

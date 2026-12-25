@@ -1,10 +1,11 @@
 import { hostAlias, validTarget, type Target } from './connection.ts'
 import { explain, listSpaces, matches, parseSpace } from './github.ts'
-import type { Snapshot, Space } from './list'
+import { dedicatedTo, type Snapshot, type Space } from './list.ts'
 import { msg, type Message } from './messages.ts'
 
 export type DeleteTarget = Target & Pick<Space, 'unpushed' | 'uncommitted'>
-export type DeleteRequest = { target: DeleteTarget } & (
+export type Offer = { id: string, ref: string, repoId: number }
+export type DeleteRequest = { target: DeleteTarget, offer?: Offer } & (
   { mode: 'preview' } | { mode: 'delete', confirmed: true }
 )
 export type DeleteResult =
@@ -62,6 +63,7 @@ export async function deleteSpace(run: Run, input: DeleteRequest, signal: AbortS
     const space = parseSpace(JSON.parse(raw), account)
     if (space.id !== target.id || space.name !== target.name ||
         space.owner !== target.owner || space.repo !== target.repo) return error(msg.accountOrSpaceChanged)
+    if (input.offer && (space.repoId !== input.offer.repoId || !dedicatedTo(space, input.offer.ref))) return error(msg.accountOrSpaceChanged)
     fallback = msg.relayUnavailable
     if (await relay(signal) === alias) return error(msg.deleteConnected)
     fallback = msg.checkAuth

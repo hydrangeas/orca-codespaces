@@ -99,6 +99,9 @@ export const msg = {
     'GitHub が作成を拒否しました。権限、利用枠、組織の設定を確認してください。'),
 
   // delete.ts
+  workspaceChanged: pair(
+    'Could not verify that this PR has no other workspace. Keep the Codespace or try again.',
+    '同じ PR のワークスペースが他にないことを確認できませんでした。Codespace を残すか、もう一度お試しください。'),
   deleteConnected: pair(
     'Disconnect and stop any relay for this Codespace before deleting it.',
     'この Codespace の接続を解除し、リレーを停止してから削除してください。'),

@@ -341,3 +341,153 @@ for (const retry of [false, true]) test('cancel refreshes a changed target on ' 
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })
+
+test('workspace removals share one confirmation above the list and Keep leaves manual deletion available', async () => {
+  const queue = ['first', 'second']
+  const dismissed: string[] = []
+  const deletes: string[] = []
+  const host = mockHost({ requests: { ...requests,
+    'workspace.offer': () => queue.length ? {
+      offer: { id: queue[0], ref: 'orchard/api#24', repoId: 11 }, target: { ...value.spaces[0], account }
+    } : null,
+    'workspace.dismiss': id => {
+      assert.equal(id, queue[0])
+      dismissed.push(queue.shift()!)
+      return true
+    },
+    'github.delete': input => {
+      deletes.push(input.mode)
+      return { status: 'preview', target: input.target }
+    }
+  } })
+  const view = await mount(panel, { host, locale: 'en' })
+  try {
+    await view.press({ text: en.fetch })
+    assert.equal(view.findAll({ text: en.workspaceDeleted }).length, 1)
+    assert.equal(view.findAll({ text: en.deleteUnpushed }).length, 1)
+    assert.equal(view.findAll({ text: en.deleteAction }).length, 1)
+    await view.type({ label: en.search }, 'none')
+    await view.press({ text: en.keep })
+    await view.press({ text: en.keep })
+    assert.deepEqual(dismissed, ['first', 'second'])
+    assert.deepEqual(deletes, [])
+    assert.equal(view.find({ text: en.workspaceDeleted }), null)
+    await view.press({ text: en.clearFilters })
+    await view.press({ label: en.deleteLabel('cedar') })
+    assert.deepEqual(deletes, ['preview'])
+    assert.ok(view.find({ text: en.cancel }))
+  } finally { await view.unmount() }
+})
+
+test('a live removal requires explicit Delete and retains the workspace identity on retry', async () => {
+  const offer = { id: 'removed', ref: 'orchard/api#24', repoId: 11 }
+  let removed = false
+  let deletes = 0
+  const host = mockHost({ requests: { ...requests,
+    'workspace.offer': () => removed ? { offer, target: { ...value.spaces[0], account } } : null,
+    'github.delete': input => {
+      assert.deepEqual(input.offer, offer)
+      assert.equal(input.mode, 'delete')
+      if (input.mode === 'delete') assert.equal(input.confirmed, true)
+      if (++deletes === 1) return { status: 'error', message: msg.ghForbidden }
+      removed = false
+      return { status: 'absent', snapshot: { ...value, spaces: value.spaces.slice(1) } }
+    }
+  } })
+  const view = await mount(panel, { host, locale: 'ja' })
+  try {
+    await view.press({ text: ja.fetch })
+    removed = true
+    await view.post('workspace.removals', true)
+    assert.ok(view.find({ text: ja.workspaceDeleted }))
+    assert.equal(deletes, 0)
+    await view.press({ text: ja.deleteAction })
+    assert.ok(view.find({ text: msg.ghForbidden.ja }))
+    await view.press({ text: ja.tryAgain })
+    assert.equal(deletes, 2)
+    assert.equal(view.find({ text: ja.workspaceDeleted }), null)
+    assert.equal(view.find({ label: ja.deleteLabel('cedar') }), null)
+  } finally { await view.unmount() }
+})
+
+test('Close after an unknown deletion rechecks the offer without dismissing or resending DELETE', async () => {
+  let dismissed = 0
+  let deletes = 0
+  let checks = 0
+  const host = mockHost({ requests: { ...requests,
+    'workspace.offer': () => {
+      checks++
+      return dismissed ? null : {
+        offer: { id: 'removed', ref: 'orchard/api#24', repoId: 11 }, target: { ...value.spaces[0], account }
+      }
+    },
+    'workspace.dismiss': () => { dismissed++; return true },
+    'github.delete': () => { deletes++; return { status: 'unknown' } }
+  } })
+  const view = await mount(panel, { host, locale: 'en' })
+  try {
+    await view.press({ text: en.fetch })
+    await view.press({ text: en.deleteAction })
+    assert.ok(view.find({ text: en.deleteUnconfirmed }))
+    await view.press({ text: en.close })
+    assert.equal(dismissed, 0)
+    assert.equal(deletes, 1)
+    assert.equal(checks, 2)
+    assert.ok(view.find({ text: en.workspaceDeleted }))
+  } finally { await view.unmount() }
+})
+
+for (const denied of [false, true]) test('failed Keep shows its own error and keeps Delete explicit, denied=' + denied, async () => {
+  const host = mockHost({ requests: { ...requests,
+    'workspace.offer': () => ({
+      offer: { id: 'removed', ref: 'orchard/api#24', repoId: 11 }, target: { ...value.spaces[0], account }
+    }),
+    'github.delete': () => ({ status: 'error', message: msg.ghForbidden }),
+    'workspace.dismiss': () => { throw Error('storage unavailable') }
+  } })
+  const view = await mount(panel, { host, locale: 'en', persisted: { plugin: { accountId: 17 } } })
+  try {
+    if (denied) {
+      await view.press({ text: en.deleteAction })
+      assert.ok(view.find({ text: msg.ghForbidden.en }))
+    }
+    await view.press({ text: en.keep })
+    assert.equal(view.find({ text: msg.ghForbidden.en }), null)
+    assert.ok(view.find({ text: en.keepFailed }))
+    assert.ok(view.find({ text: en.keep }))
+    assert.ok(view.find({ text: en.deleteAction }))
+    assert.equal(view.find({ text: en.tryAgain }), null)
+  } finally { await view.unmount() }
+})
+
+test('a hidden panel defers a removal until it is visible, even with automatic checks off', async () => {
+  const timer = globalThis.setInterval
+  let tick!: () => void
+  globalThis.setInterval = ((fn: () => void) => { tick = fn; return 123 }) as typeof setInterval
+  let removed = false
+  let checks = 0
+  const host = mockHost({ requests: { ...requests,
+    'workspace.offer': () => {
+      if (!removed) return null
+      checks++
+      return { offer: { id: 'gone', ref: 'orchard/api#24', repoId: 11 }, target: { ...value.spaces[0], account } }
+    }
+  } })
+  const view = await mount(panel, { host, locale: 'en', persisted: { plugin: { accountId: 17, autoCheckSeconds: '0' } } })
+  try {
+    await view.setVisible(false)
+    removed = true
+    await view.post('workspace.removals', true)
+    tick()
+    await view.settled()
+    assert.equal(checks, 0)
+    await view.setVisible(true)
+    tick()
+    await view.settled()
+    assert.equal(checks, 1)
+    assert.ok(view.find({ text: en.workspaceDeleted }))
+  } finally {
+    globalThis.setInterval = timer
+    await view.unmount()
+  }
+})
