@@ -26,7 +26,7 @@ async function checkMissing(run: Run, target: Target): Promise<DeleteResult> {
 }
 
 export async function deleteSpace(run: Run, input: DeleteRequest, signal: AbortSignal,
-  connected: (alias: string) => boolean, relay: (signal: AbortSignal) => Promise<string | undefined>
+  session: () => { phase: string, alias?: string }, relay: (signal: AbortSignal) => Promise<string | undefined>
 ): Promise<DeleteResult> {
   const target = input?.target
   if (!validTarget(target) || signal.aborted ||
@@ -35,6 +35,11 @@ export async function deleteSpace(run: Run, input: DeleteRequest, signal: AbortS
 
   const { account } = target
   const alias = hostAlias(target)
+  const sessionBlock = () => {
+    const live = session()
+    if (live.alias === alias) return msg.deleteConnected
+    if (live.phase === 'busy' && !live.alias) return msg.busy
+  }
   const endpoint = '/user/codespaces/' + target.name
   // Only a 404 from this endpoint warrants checking for absence.
   const call = async (method: 'GET' | 'DELETE') => {
@@ -47,7 +52,8 @@ export async function deleteSpace(run: Run, input: DeleteRequest, signal: AbortS
   }
   let fallback = msg.targetUnknown
   try {
-    if (connected(alias)) return error(msg.deleteConnected)
+    const before = sessionBlock()
+    if (before) return error(before)
     if (!await matches(run, account)) return error(msg.accountChanged)
     // Read GitHub's metadata only. SSH and git commands can wake a stopped host.
     const raw = await call('GET')
@@ -59,7 +65,8 @@ export async function deleteSpace(run: Run, input: DeleteRequest, signal: AbortS
     if (await relay(signal) === alias) return error(msg.deleteConnected)
     fallback = msg.checkAuth
     if (!await matches(run, account) || signal.aborted) return error(msg.accountChanged)
-    if (connected(alias)) return error(msg.deleteConnected)
+    const after = sessionBlock()
+    if (after) return error(after)
 
     const current = { ...space, account }
     if (input.mode === 'preview') return { status: 'preview', target: current }

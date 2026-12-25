@@ -24,7 +24,11 @@ test('PR confirmation uses fresh status, keeps the row and cancel first, and ret
     'github.delete': input => {
       modes.push(input.mode)
       assert.equal(input.target.id, 1)
-      if (input.mode === 'preview') return { status: 'preview', target: { ...input.target, uncommitted: true } }
+      if (input.mode === 'preview') {
+        const target = { ...input.target, uncommitted: true }
+        delete target.unpushed
+        return { status: 'preview', target }
+      }
       assert.equal(input.confirmed, true)
       assert.equal(input.target.uncommitted, true)
       return modes.length === 2 ? { status: 'error', message: msg.ghForbidden } : { status: 'submitted' }
@@ -59,7 +63,8 @@ test('PR confirmation uses fresh status, keeps the row and cancel first, and ret
     }) as typeof setTimeout
     await view.press({ text: en.tryAgain })
     assert.ok(view.find({ text: en.deleting })?.disabled)
-    assert.ok(view.find({ text: en.cancel })?.disabled)
+    assert.ok(view.find({ text: en.close })?.disabled)
+    assert.ok(view.find({ text: en.deleteRequested }))
     assert.equal(lists, 2)
     poll()
     await view.settled()
@@ -145,12 +150,79 @@ test('retry after accepted deletion only checks the list and clears the expanded
     assert.equal(view.find({ text: en.resume })?.disabled, true)
     await view.press({ text: en.deleteAction })
     assert.ok(view.find({ text: msg.ghCount.en }))
+    assert.ok(view.find({ text: en.deleteRequested }))
+    assert.equal(view.find({ text: en.deleteTitle }), null)
+    assert.equal(view.find({ text: en.deleteLocal }), null)
+    assert.equal(view.find({ text: en.deleteUnknown }), null)
+    assert.equal(view.find({ text: en.cancel }), null)
+    assert.equal(view.find({ text: en.close })?.disabled, false)
     assert.ok(view.find({ label: 'dune' }))
     await view.press({ text: en.retryStatus })
     assert.equal(view.find({ label: 'dune' }), null)
     assert.equal(deletes, 1)
     assert.equal(lists, 3)
     assert.equal(view.persisted.plugin.selected, null)
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
+
+for (const dismiss of [en.cancel, en.close]) test('session changes refresh on ' + dismiss + ' with auto-check off', async () => {
+  let connected = true
+  let lists = 0
+  const host = mockHost({ requests: { ...requests,
+    'github.list': () => {
+      lists++
+      if (dismiss === en.close && lists === 2) throw new Error('timeout')
+      const data = sample()
+      data.spaces[0].display = 'api-pr-24'
+      data.spaces[0].state = connected ? 'Available' : 'Shutdown'
+      delete data.spaces[1].pr
+      return { value: data }
+    },
+    'review.session': () => connected
+      ? { phase: 'ready', text: 'ready', alias: 'orca-cs-17-1', pr: 'orchard/api#24', sessionId: 'current' }
+      : { phase: 'idle', text: '' },
+    'github.delete': input => input.mode === 'preview'
+      ? { status: 'preview', target: input.target }
+      : { status: 'submitted' }
+  } })
+  const view = await mount(panel, { host, locale: 'en', persisted: { plugin: { accountId: 17, autoCheckSeconds: '0' } } })
+  try {
+    await view.toggle({ label: 'dune' })
+    await view.press({ label: en.deleteLabel('dune') })
+    connected = false
+    await view.post('review.closed', 'current')
+    assert.ok(view.find({ text: en.deleteTitle }))
+    assert.equal(lists, 1)
+    if (dismiss === en.close) {
+      await view.press({ text: en.deleteAction })
+      assert.ok(view.find({ text: en.deleteRetry(en.retryStatus) }))
+      assert.ok(view.find({ text: en.retryStatus }))
+      assert.equal(lists, 2)
+    }
+    await view.press({ text: dismiss })
+    assert.equal(lists, dismiss === en.close ? 3 : 2)
+    assert.ok(view.find({ text: en.resumeConnect }))
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
+
+test('failed preview retains known Git losses and points to the inline retry', async () => {
+  const data = sample()
+  data.spaces[0].display = 'api-pr-24'
+  data.spaces[0].uncommitted = true
+  const host = mockHost({ requests: { ...requests,
+    'github.list': { value: data },
+    'github.delete': () => { throw new Error('timeout') }
+  } })
+  const view = await mount(panel, { host, locale: 'en' })
+  try {
+    await view.press({ text: en.fetch })
+    await view.press({ label: en.deleteLabel('cedar') })
+    assert.ok(view.find({ text: en.deleteBoth }))
+    assert.equal(view.find({ text: en.deleteUnknown }), null)
+    assert.ok(view.find({ text: en.deleteRetry(en.tryAgain) }))
+    assert.ok(view.find({ text: en.tryAgain }))
     assert.deepEqual(view.errors, [])
   } finally { await view.unmount() }
 })

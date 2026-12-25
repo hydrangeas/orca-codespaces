@@ -25,9 +25,9 @@ function fake(...answers) {
     if (answer instanceof Error) throw answer
     return JSON.stringify(answer)
   }
-  return { calls, send(input = request, connected = () => false, relay = async () => undefined,
+  return { calls, send(input = request, session = () => ({ phase: 'idle' }), relay = async () => undefined,
     signal = new AbortController().signal) {
-    return deleteSpace(run, input, signal, connected, relay)
+    return deleteSpace(run, input, signal, session, relay)
   } }
 }
 
@@ -59,7 +59,7 @@ test('unconfirmed, invalid, cancelled, connected or relaying targets cannot be d
     [{ ...request, confirmed: false }], [{ ...request, mode: 'other' }],
     [{ ...request, target: { ...target, name: '../demo' } }],
     [request, undefined, undefined, AbortSignal.abort()],
-    [request, alias => alias === 'orca-cs-17-9'],
+    [request, () => ({ phase: 'ready', alias: 'orca-cs-17-9' })],
     [request, undefined, async () => 'orca-cs-17-9'],
     [request, undefined, async () => { throw Error('unknown') }]
   ]) {
@@ -67,11 +67,23 @@ test('unconfirmed, invalid, cancelled, connected or relaying targets cannot be d
     assert.equal((await gh.send(...args)).status, 'error')
     assert.ok(!gh.calls.some(args => args.includes('DELETE')))
   }
-  let connected = false
-  const gh = fake(account, raw, account)
-  const result = await gh.send(request, () => connected, async () => { connected = true })
-  assert.deepEqual(result.message, msg.deleteConnected)
-  assert.deepEqual(gh.calls, [user, get, user])
+})
+
+test('session checks distinguish an unknown destination from a connection to the target', async () => {
+  for (const [state, message] of [
+    [{ phase: 'busy' }, msg.busy],
+    [{ phase: 'busy', alias: 'orca-cs-17-9' }, msg.deleteConnected]
+  ]) {
+    const early = fake()
+    assert.deepEqual(await early.send(request, () => state), { status: 'error', message })
+    assert.deepEqual(early.calls, [])
+
+    let live = { phase: 'idle' }
+    const gh = fake(account, raw, account)
+    const result = await gh.send(request, () => live, async () => { live = state })
+    assert.deepEqual(result, { status: 'error', message })
+    assert.deepEqual(gh.calls, [user, get, user])
+  }
 })
 
 test('rejects ID, name, owner, repository or account drift before DELETE', async () => {

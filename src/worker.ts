@@ -51,10 +51,7 @@ export default function activate(api: OrcaWorkerApi): void {
   api.panels.handle('github.delete', (input, { signal }) => {
     const client = localClient(signal)
     if (client.error !== undefined) return { status: 'error' as const, message: client.error }
-    return remove(client.run, input, signal, alias => {
-      const live = flow.read()
-      return live.alias === alias || (live.phase === 'busy' && !live.alias)
-    }, relayAlias)
+    return remove(client.run, input, signal, flow.read, relayAlias)
   })
   const connect = guard(perform)
   const manage = guard(fastHandler())

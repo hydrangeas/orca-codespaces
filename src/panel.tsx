@@ -81,6 +81,7 @@ const stale = atom(false)
 const pending = atom<{ alias: string, label: string } | null>(null)
 type Deletion = { target: DeleteTarget, mode: 'preview' | 'delete' | 'check', error?: string, warning?: string }
 const deletion = atom<Deletion | null>(null)
+let refreshAfterDeletion = false
 const busy = derived(() => !!read(pending) || read(loading) || !!read(deletion))
 // Only deadlines survive a remount. A saved value can suppress a button, never start a host.
 const createUntil = atom<Record<string, number>>('createUntil', {}, remember)
@@ -130,6 +131,10 @@ function clearAction() {
   set(notice, null)
   set(copied, '')
   copyGeneration++
+  if (refreshAfterDeletion) {
+    refreshAfterDeletion = false
+    void refresh()
+  }
 }
 
 function select(id: number | null) {
@@ -368,6 +373,7 @@ export function setup(ctx: PanelContext) {
   if(reviewKey(read(query)))set(query,'')
   set(reviewInput,'')
   focused = linked = filled = dismissed = ''
+  refreshAfterDeletion = false
   const cached = read(preview)
   const age = cached ? Date.now() - cached.saved : -1
   let reuseUntil = 0
@@ -447,7 +453,9 @@ function confirmation(alias: string) {
 
 function trash(space: SpaceRow, account: Diagnostic['account'], blocked: boolean, choice?: Deletion) {
   const { id, name, owner, repo, branch, state } = space
-  const target = { id, name, owner, repo, branch, state, account }
+  const target: DeleteTarget = { id, name, owner, repo, branch, state, account }
+  if (space.unpushed !== undefined) target.unpushed = space.unpushed
+  if (space.uncommitted !== undefined) target.uncommitted = space.uncommitted
   // Keep this button mounted and focusable while its confirmation opens.
   return <IconButton icon="delete" size="xs" variant="ghost" label={t.deleteLabel(name)}
     disabled={blocked && !choice} onPress={() => {
@@ -463,15 +471,15 @@ async function removeSpace(choice: Deletion) {
   const { target, mode } = choice
   if (!info || info.account.id !== target.account.id || read(stale) || read(switching)) return
   const version = ++generation
-  clearAction()
+  if (!read(deletion)) clearAction()
   set(pending, { alias: 'delete', label: t.deleting })
   set(deletion, { target, mode })
   const finish = (data: Snapshot) => {
     set(pending, null)
-    set(deletion, null)
     applyList(data, info)
     lastCheck = Date.now()
     nextCheck = 0
+    clearAction()
   }
   let retry = mode
   try {
@@ -511,7 +519,8 @@ async function removeSpace(choice: Deletion) {
       await new Promise(resolve => setTimeout(resolve, 2500))
     }
   } catch {
-    if (version === generation) set(deletion, { target, mode: retry, error: t.actionUnknown })
+    if (version === generation) set(deletion, { target, mode: retry,
+      error: t.deleteRetry(retry === 'check' ? t.retryStatus : t.tryAgain) })
   } finally {
     if (version === generation) set(pending, null)
   }
@@ -530,19 +539,22 @@ function deleteConfirmation(choice: Deletion) {
   const { target, mode, error, warning } = choice
   const waiting = !!read(pending)
   if (mode === 'preview' && waiting) return <Spinner label={t.checking + '…'} />
-  const label = waiting ? t.deleting : mode === 'check' ? t.retryStatus : error ? t.tryAgain : t.deleteAction
+  const requested = mode === 'check'
+  const label = waiting ? t.deleting : requested ? t.retryStatus : error ? t.tryAgain : t.deleteAction
   return <Box key={'delete-' + target.id} gap="sm" padding="sm" radius="md" border background="card">
-    <Text weight="semibold">{t.deleteTitle}</Text>
+    <Text weight="semibold">{requested ? t.deleteRequested : t.deleteTitle}</Text>
     <Stack gap="xs">
       <Text size="xs">{target.name}</Text>
-      {gitLosses(target).map(loss => <Text key={loss} size="xs" tone="danger">{loss}</Text>)}
-      <Text size="xs" tone="danger">{t.deleteLocal}</Text>
-      <Text size="xs">{target.state === 'Available' ? t.deleteRunning : t.deletePermanent}</Text>
+      {!requested && <Stack gap="xs">
+        {gitLosses(target).map(loss => <Text key={loss} size="xs" tone="danger">{loss}</Text>)}
+        <Text size="xs" tone="danger">{t.deleteLocal}</Text>
+        <Text size="xs">{target.state === 'Available' ? t.deleteRunning : t.deletePermanent}</Text>
+      </Stack>}
       {(error || warning) && <Text size="xs" tone="warning">{error || warning}</Text>}
     </Stack>
     <Row gap="xs" wrap>
-      <Button size="xs" variant="ghost" disabled={waiting} onPress={clearAction}>{t.cancel}</Button>
-      <Button size="xs" variant="solid" tone={mode === 'delete' || waiting ? 'danger' : 'neutral'}
+      <Button size="xs" variant="ghost" disabled={waiting} onPress={clearAction}>{requested ? t.close : t.cancel}</Button>
+      <Button size="xs" variant="solid" tone={mode === 'delete' ? 'danger' : 'neutral'}
         disabled={waiting} onPress={() => read(deletion) === choice && removeSpace(choice)}>{label}</Button>
     </Row>
   </Box>
@@ -964,7 +976,13 @@ async function sessionRequest(input:import('./protocol').SessionInput) {
     if(state.phase==='ready')dismissed=(state.pr??'').toLowerCase()
     if(state.phase==='idle'&&['busy','ready','unknown'].includes(previous.phase))offerLinked()
     if((['busy','unknown'].includes(previous.phase) && state.phase!=='busy') ||
-       (previous.phase==='ready' && !active()))void refresh()
+       (previous.phase==='ready' && !active())) {
+      // Keep the card open and coalesce session changes until it closes.
+      if (read(deletion)) {
+        refreshAfterDeletion = true
+        set(preview, null)
+      } else void refresh()
+    }
   } catch {
     if(ticket===sequence && (input.mode!=='read'||active())){
       const {alias,pr,sessionId}=read(session)
