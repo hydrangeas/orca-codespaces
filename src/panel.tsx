@@ -79,7 +79,10 @@ const switching = atom('')
 const failure = atom('')
 const stale = atom(false)
 const pending = atom<{ alias: string, label: string } | null>(null)
-type Deletion = { target: DeleteTarget, mode: 'preview' | 'delete' | 'check', error?: string, warning?: string }
+type Deletion = {
+  target: DeleteTarget, mode: 'preview' | 'delete' | 'check',
+  error?: string, warning?: string, unconfirmed?: boolean
+}
 const deletion = atom<Deletion | null>(null)
 let refreshAfterDeletion = false
 const busy = derived(() => !!read(pending) || read(loading) || !!read(deletion))
@@ -126,12 +129,15 @@ function clearList() {
 }
 
 function clearAction() {
+  const closing = read(deletion)
   set(deletion, null)
   set(consent, null)
   set(notice, null)
   set(copied, '')
   copyGeneration++
-  if (refreshAfterDeletion) {
+  // Dismissing a failed DELETE needs a fresh list. A successful retry
+  // already supplied one, so it doesn't need a second fetch.
+  if (refreshAfterDeletion || (closing?.mode === 'delete' && closing.error)) {
     refreshAfterDeletion = false
     void refresh()
   }
@@ -482,6 +488,12 @@ async function removeSpace(choice: Deletion) {
     clearAction()
   }
   let retry = mode
+  const fail = (message?: string) => {
+    const unconfirmed = retry === 'delete' && message === undefined
+    const error = message ?? (unconfirmed ? t.deleteRefreshOnClose
+      : t.deleteRetry(retry === 'check' ? t.retryStatus : t.tryAgain))
+    set(deletion, { target, mode: retry, error, unconfirmed })
+  }
   try {
     // A remounted panel must fetch a new list if a delete was in flight.
     if (mode === 'delete') set(preview, null)
@@ -489,10 +501,8 @@ async function removeSpace(choice: Deletion) {
       const result = await plugin.request('github.delete', mode === 'preview'
         ? { mode, target } : { mode, target, confirmed: true }, { timeoutMs: 115000 })
       if (version !== generation) return
-      if (result.status === 'error') {
-        set(deletion, { target, mode, error: result.message[language] })
-        return
-      }
+      if (result.status === 'error') return fail(result.message[language])
+      if (result.status === 'unknown') return fail()
       if (result.status === 'preview') {
         set(deletion, { target: result.target, mode: 'delete', warning: result.message?.[language] })
         return
@@ -507,20 +517,13 @@ async function removeSpace(choice: Deletion) {
     while (version === generation) {
       const result = await plugin.request('github.list', target.account, { timeoutMs: 55000 })
       if (version !== generation) return
-      if ('error' in result) {
-        set(deletion, { target, mode: retry, error: result.error[language] })
-        return
-      }
+      if ('error' in result) return fail(result.error[language])
       if (!result.value.spaces.some(s => s.id === target.id)) return finish(result.value)
-      if (Date.now() >= until) {
-        set(deletion, { target, mode: retry, error: t.deleteWaiting })
-        return
-      }
+      if (Date.now() >= until) return fail(t.deleteWaiting)
       await new Promise(resolve => setTimeout(resolve, 2500))
     }
   } catch {
-    if (version === generation) set(deletion, { target, mode: retry,
-      error: t.deleteRetry(retry === 'check' ? t.retryStatus : t.tryAgain) })
+    if (version === generation) fail()
   } finally {
     if (version === generation) set(pending, null)
   }
@@ -536,13 +539,13 @@ function gitLosses({ uncommitted, unpushed }: DeleteTarget) {
 }
 
 function deleteConfirmation(choice: Deletion) {
-  const { target, mode, error, warning } = choice
+  const { target, mode, error, warning, unconfirmed } = choice
   const waiting = !!read(pending)
   if (mode === 'preview' && waiting) return <Spinner label={t.checking + '…'} />
   const requested = mode === 'check'
   const label = waiting ? t.deleting : requested ? t.retryStatus : error ? t.tryAgain : t.deleteAction
   return <Box key={'delete-' + target.id} gap="sm" padding="sm" radius="md" border background="card">
-    <Text weight="semibold">{requested ? t.deleteRequested : t.deleteTitle}</Text>
+    <Text weight="semibold">{requested ? t.deleteRequested : unconfirmed ? t.deleteUnconfirmed : t.deleteTitle}</Text>
     <Stack gap="xs">
       <Text size="xs">{target.name}</Text>
       {!requested && <Stack gap="xs">
@@ -553,7 +556,7 @@ function deleteConfirmation(choice: Deletion) {
       {(error || warning) && <Text size="xs" tone="warning">{error || warning}</Text>}
     </Stack>
     <Row gap="xs" wrap>
-      <Button size="xs" variant="ghost" disabled={waiting} onPress={clearAction}>{requested ? t.close : t.cancel}</Button>
+      <Button size="xs" variant="ghost" disabled={waiting} onPress={clearAction}>{requested || unconfirmed ? t.close : t.cancel}</Button>
       <Button size="xs" variant="solid" tone={mode === 'delete' ? 'danger' : 'neutral'}
         disabled={waiting} onPress={() => read(deletion) === choice && removeSpace(choice)}>{label}</Button>
     </Row>

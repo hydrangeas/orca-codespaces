@@ -116,8 +116,23 @@ test('404 on GET or DELETE requires absence by ID on a complete same-account lis
   }
 })
 
-test('no automatic retry or raw CLI error on failed deletion', async () => {
-  const gh = fake(account, raw, account, new Error('sensitive data'))
-  assert.deepEqual(await gh.send(), { status: 'error', message: msg.deleteFailed })
-  assert.deepEqual(gh.calls, [user, get, user, remove])
+test('a lost DELETE response leaves the outcome unknown without retrying or exposing CLI output', async () => {
+  for (const code of ['TIMEOUT', 'NETWORK', 'HTTP_408', 'HTTP_500', 'HTTP_503', 'CLI', 'sensitive data']) {
+    const gh = fake(account, raw, account, new Error(code))
+    assert.deepEqual(await gh.send(), { status: 'unknown' })
+    assert.deepEqual(gh.calls, [user, get, user, remove])
+  }
+})
+
+test('preflight errors and explicit DELETE rejections retain their specific diagnostics', async () => {
+  const preflight = fake(account, new Error('TIMEOUT'))
+  assert.deepEqual(await preflight.send(), { status: 'error', message: msg.ghTimeout })
+  assert.deepEqual(preflight.calls, [user, get])
+  for (const [code, message] of [
+    ['HTTP_403', msg.ghForbidden], ['HTTP_422', msg.deleteFailed], ['RATE_LIMIT', msg.ghLimit]
+  ]) {
+    const gh = fake(account, raw, account, new Error(code))
+    assert.deepEqual(await gh.send(), { status: 'error', message })
+    assert.deepEqual(gh.calls, [user, get, user, remove])
+  }
 })

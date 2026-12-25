@@ -106,8 +106,8 @@ export const msg = {
     'The Codespace changed. Review its current status before deleting.',
     'Codespace の状態が変わりました。削除前にもう一度確認してください。'),
   deleteFailed: pair(
-    'Could not delete the Codespace. Check your connection and try again.',
-    'Codespace を削除できませんでした。接続を確認して再試行してください。'),
+    'GitHub rejected the deletion request. Check the Codespace status and your permissions.',
+    'GitHub が削除を拒否しました。Codespace の状態と権限を確認してください。'),
 
   // connection.ts
   accountOrSpaceChanged: pair(

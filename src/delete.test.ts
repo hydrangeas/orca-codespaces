@@ -68,6 +68,7 @@ test('PR confirmation uses fresh status, keeps the row and cancel first, and ret
     assert.equal(lists, 2)
     poll()
     await view.settled()
+    assert.equal(lists, 3)
     assert.deepEqual(modes, ['preview', 'delete', 'delete'])
     assert.equal(view.find(trash), null)
     assert.equal(view.find({ text: en.deleteTitle }), null)
@@ -224,5 +225,50 @@ test('failed preview retains known Git losses and points to the inline retry', a
     assert.ok(view.find({ text: en.deleteRetry(en.tryAgain) }))
     assert.ok(view.find({ text: en.tryAgain }))
     assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})
+
+for (const failure of ['unknown', 'timeout', 'denied']) test('closing after DELETE refreshes with auto-check off: ' + failure, async () => {
+  const locale = failure === 'timeout' ? 'ja' : 'en'
+  const t = locale === 'ja' ? ja : en
+  let lists = 0
+  let deletes = 0
+  const host = mockHost({ requests: { ...requests,
+    'github.delete': input => {
+      if (input.mode === 'preview') return { status: 'preview', target: input.target }
+      deletes++
+      if (failure === 'timeout') throw new Error('worker timeout')
+      if (failure === 'denied') return { status: 'error', message: msg.ghForbidden }
+      return { status: 'unknown' }
+    },
+    'github.list': () => {
+      if (++lists === 1 || failure === 'denied') return { value }
+      return { value: { ...value, spaces: value.spaces.slice(1) } }
+    }
+  } })
+  const view = await mount(panel, { host, locale, persisted: { plugin: { autoCheckSeconds: '0' } } })
+  try {
+    await view.press({ text: t.fetch })
+    const trash = { label: t.deleteLabel('cedar') }
+    await view.press(trash)
+    await view.press({ text: t.deleteAction })
+    assert.equal(lists, 1)
+    assert.ok(view.find(trash))
+    assert.ok(view.find({ text: t.tryAgain }))
+    if (failure === 'denied') {
+      assert.ok(view.find({ text: msg.ghForbidden[locale] }))
+      await view.press({ text: t.cancel })
+      assert.ok(view.find(trash))
+    } else {
+      assert.ok(view.find({ text: t.deleteUnconfirmed }))
+      assert.ok(view.find({ text: t.deleteRefreshOnClose }))
+      assert.equal(view.find({ text: t.deleteRequested }), null)
+      await view.press({ text: t.close })
+      assert.equal(view.find(trash), null)
+    }
+    assert.equal(lists, 2)
+    assert.equal(deletes, 1)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
   } finally { await view.unmount() }
 })

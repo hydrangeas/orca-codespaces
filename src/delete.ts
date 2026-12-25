@@ -10,6 +10,7 @@ export type DeleteRequest = { target: DeleteTarget } & (
 export type DeleteResult =
   | { status: 'preview', target: DeleteTarget, message?: Message }
   | { status: 'submitted' }
+  | { status: 'unknown' }
   | { status: 'absent', snapshot: Snapshot }
   | { status: 'error', message: Message }
 
@@ -73,11 +74,19 @@ export async function deleteSpace(run: Run, input: DeleteRequest, signal: AbortS
     if (space.state !== target.state || space.branch !== target.branch ||
         space.unpushed !== target.unpushed || space.uncommitted !== target.uncommitted)
       return { status: 'preview', target: current, message: msg.deleteChanged }
+  } catch (cause) {
+    return error(explain(cause, fallback))
+  }
 
-    fallback = msg.deleteFailed
+  // A lost response can follow a successful deletion. Only report failure
+  // when GitHub explicitly rejected the request.
+  try {
     if (await call('DELETE') === null) return checkMissing(run, target)
     return { status: 'submitted' }
   } catch (cause) {
-    return error(explain(cause, fallback))
+    const code = cause instanceof Error ? cause.message : ''
+    if (code === 'RATE_LIMIT' || (/^HTTP_4\d\d$/.test(code) && code !== 'HTTP_408'))
+      return error(explain(cause, msg.deleteFailed))
+    return { status: 'unknown' }
   }
 }
