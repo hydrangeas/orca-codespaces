@@ -24,10 +24,11 @@ for (const reuse of ['','Shutdown','Available']) test('PR single action, reuse='
   const view = await mount(panel, { locale: 'ja-JP', host })
   try {
     await view.press({ text: 'GitHub から取得' })
+    const beforeTyping = structuredClone(view.persisted)
     await view.type({ label: 'PR の URL' }, url)
     assert.equal(view.valueOf({label:'検索'}),'')
     assert.ok(view.find({label:'maple'}))
-    assert.ok(!JSON.stringify(view.persisted).includes(url))
+    assert.deepEqual(view.persisted, beforeTyping)
     assert.ok(JSON.stringify(view.tree()).includes(ja.installTools))
     assert.equal(calls.length,0)
     await view.press({text:reuse==='Available'?'接続':reuse?'再開して接続':'作成して接続'})
@@ -106,7 +107,7 @@ test('old PR search clears on startup, active row and agents restore by account 
     await view.press({text:'切断'})
     assert.ok(view.find({label:'maple'}))
     assert.ok(view.find({text:'自分へのレビュー依頼を取得'}))
-    assert.ok(!JSON.stringify(view.persisted).includes(url))
+    assert.equal(view.persisted.plugin.search, '')
     assert.deepEqual(view.errors,[])
     assert.deepEqual(view.warnings,[])
   }finally{await view.unmount()}
