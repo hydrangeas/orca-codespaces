@@ -272,3 +272,72 @@ for (const failure of ['unknown', 'timeout', 'denied']) test('closing after DELE
     assert.deepEqual(view.warnings, [])
   } finally { await view.unmount() }
 })
+
+for (const reason of ['list failure', 'poll timeout']) test('closing after accepted deletion refreshes on ' + reason, async () => {
+  const clock = Date.now
+  let lists = 0
+  let deletes = 0
+  const host = mockHost({ requests: { ...requests,
+    'github.delete': input => {
+      if (input.mode === 'preview') return { status: 'preview', target: input.target }
+      deletes++
+      return { status: 'submitted' }
+    },
+    'github.list': () => {
+      if (++lists === 1) return { value }
+      if (lists === 2) {
+        if (reason === 'list failure') return { error: msg.ghNetwork }
+        Date.now = () => clock() + 120_000
+        return { value }
+      }
+      return { value: { ...value, spaces: value.spaces.slice(1) } }
+    }
+  } })
+  const view = await mount(panel, { host, locale: 'en', persisted: { plugin: { autoCheckSeconds: '0' } } })
+  try {
+    await view.press({ text: en.fetch })
+    const trash = { label: en.deleteLabel('cedar') }
+    await view.press(trash)
+    await view.press({ text: en.deleteAction })
+    assert.ok(view.find({ text: en.deleteRequested }))
+    assert.ok(view.find({ text: reason === 'list failure' ? msg.ghNetwork.en : en.deleteWaiting }))
+    assert.equal(lists, 2)
+    await view.press({ text: en.close })
+    assert.equal(lists, 3)
+    assert.equal(view.find(trash), null)
+    assert.equal(deletes, 1)
+    assert.deepEqual(view.errors, [])
+  } finally { Date.now = clock; await view.unmount() }
+})
+
+for (const retry of [false, true]) test('cancel refreshes a changed target on ' + (retry ? 'retry' : 'first attempt'), async () => {
+  let lists = 0
+  let attempts = 0
+  const host = mockHost({ requests: { ...requests,
+    'github.delete': input => {
+      if (input.mode === 'preview') return { status: 'preview', target: input.target }
+      attempts++
+      if (retry && attempts === 1) return { status: 'unknown' }
+      return { status: 'preview', target: { ...input.target, state: 'Available' }, message: msg.deleteChanged }
+    },
+    'github.list': () => {
+      if (++lists === 1) return { value }
+      return { value: { ...value, spaces: [{ ...value.spaces[0], state: 'Available' }] } }
+    }
+  } })
+  const view = await mount(panel, { host, locale: 'en', persisted: { plugin: { autoCheckSeconds: '0' } } })
+  try {
+    await view.press({ text: en.fetch })
+    assert.ok(view.find({ text: en.resumeConnect }))
+    await view.press({ label: en.deleteLabel('cedar') })
+    await view.press({ text: en.deleteAction })
+    if (retry) await view.press({ text: en.tryAgain })
+    assert.ok(view.find({ text: msg.deleteChanged.en }))
+    assert.equal(lists, 1)
+    await view.press({ text: en.cancel })
+    assert.equal(lists, 2)
+    assert.equal(view.find({ text: en.connect })?.disabled, false)
+    assert.equal(attempts, retry ? 2 : 1)
+    assert.deepEqual(view.errors, [])
+  } finally { await view.unmount() }
+})

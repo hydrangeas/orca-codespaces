@@ -135,9 +135,9 @@ function clearAction() {
   set(notice, null)
   set(copied, '')
   copyGeneration++
-  // Dismissing a failed DELETE needs a fresh list. A successful retry
-  // already supplied one, so it doesn't need a second fetch.
-  if (refreshAfterDeletion || (closing?.mode === 'delete' && closing.error)) {
+  // A changed target, failed DELETE or unfinished status check can leave
+  // the row stale. A successful retry already supplied a fresh list.
+  if (refreshAfterDeletion || (closing && closing.mode !== 'preview' && (closing.error || closing.warning))) {
     refreshAfterDeletion = false
     void refresh()
   }
